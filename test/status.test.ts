@@ -37,6 +37,7 @@ describe("printer status", () => {
   it("reads a full H2D report", () => {
     assert.deepEqual(parseStatus(laser().pushall.print), {
       state: "printing",
+      stage: "printing",
       jobName: "Sample print",
       progressPercent: 6,
       layer: 1,
@@ -118,6 +119,24 @@ describe("printer status", () => {
     assert.deepEqual(speeds, ["silent", "standard", "sport", "ludicrous", "unknown (9)"]);
     assert.equal(parseStatus({ gcode_state: "PAUSE" }).state, "paused");
     assert.equal(parseStatus({ gcode_state: "NEW_STATE" }).state, "new_state");
+  });
+
+  it("puts the stage in plain words, or gives the number", () => {
+    const stage = (stg_cur: unknown, more = {}) =>
+      parseStatus({ gcode_state: "RUNNING", stg_cur, ...more }).stage;
+    assert.equal(stage(1), "auto bed leveling");
+    assert.equal(stage(2), "preheating the bed");
+    assert.equal(stage(4), "changing filament");
+    assert.equal(stage("39"), "calibrating the nozzle offset");
+    assert.equal(stage(-1), "idle");
+    assert.equal(stage(255), "idle");
+    assert.equal(stage(999), "unknown (stage 999)");
+    assert.equal(stage(0, { stage: { _id: 24 } }), "loading filament", "the newer field wins");
+    assert.equal(stage(0, { gcode_state: "FINISH" }), "idle");
+    assert.equal(stage(4, { gcode_state: "FAILED" }), "idle");
+    assert.equal(stage(undefined, { mc_print_stage: "2" }), "unknown (mc_print_stage 2)");
+    assert.equal(stage(undefined), null);
+    assert.equal(stage({}), null);
   });
 
   it("cleans up text that comes from the printer", () => {
@@ -202,6 +221,13 @@ describe("filament status", () => {
       slot: null,
       name: "External spool (right)",
     });
+  });
+
+  it("shows a slot as empty when its state says so", () => {
+    const { units } = parseAms(spools().pushall.print);
+    assert.deepEqual(units[0]!.slots[1], { slot: 2, empty: true, spool: null });
+    const filled = units.flatMap((unit) => unit.slots).filter((slot) => !slot.empty);
+    assert.equal(filled.length, 14);
   });
 
   it("tells an empty slot from one with an unidentified spool", () => {
@@ -309,7 +335,13 @@ describe("missing and odd values", () => {
           parseAms(print);
           parseErrors(print);
           parseInfo(print, print);
-          summarize({ print, info: undefined, complete: false, updatedAt: new Date() });
+          summarize({
+            print,
+            info: undefined,
+            complete: false,
+            updatedAt: new Date(),
+            stale: false,
+          });
         }, JSON.stringify(odd));
       }
     }

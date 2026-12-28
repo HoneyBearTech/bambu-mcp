@@ -5,10 +5,12 @@ This repository contains material from other projects:
 - `src/bambuCa.ts`: Bambu Lab's printer certificate authorities, as published in
   [ha-bambulab](https://github.com/greghesp/ha-bambulab)
   (`custom_components/bambu_lab/pybambu/certs/`).
+- `src/stages.ts`: the meanings of the printer's stage numbers, from ha-bambulab
+  (`custom_components/bambu_lab/pybambu/const.py`), reworded.
 - `test/fixtures/h2d.json` and `test/fixtures/h2d-external-spool.json`: sample H2D status reports from
   ha-bambulab (`custom_components/bambu_lab/pybambu/mock_data/`), with identifiers replaced.
 
-Both are distributed under this licence:
+All are distributed under this licence:
 
 ```text
 MIT License

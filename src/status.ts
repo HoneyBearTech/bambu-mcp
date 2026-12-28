@@ -1,4 +1,5 @@
-import { isObject, type JsonObject } from "./merge.js";
+import { isObject, type JsonObject, saysNoSpool } from "./merge.js";
+import { STAGES } from "./stages.js";
 
 // Turns the printer's raw report into plain fields. Every raw field is treated
 // as optional and untrusted: anything missing or odd becomes null.
@@ -165,8 +166,24 @@ function parseToolHead(print: JsonObject): string | null {
   return type ? `unknown tool (${type})` : null;
 }
 
+/** What the printer is doing within the job, such as leveling the bed or changing filament. */
+function parseStage(print: JsonObject): string | null {
+  // Newer firmware has `stage._id` in place of `stg_cur`.
+  const id = num(at(print, "stage", "_id")) ?? num(print.stg_cur);
+  if (id === null) {
+    // A coarser field, whose numbers have no published meaning.
+    const coarse = num(print.mc_print_stage);
+    return coarse === null ? null : `unknown (mc_print_stage ${coarse})`;
+  }
+  const state = text(print.gcode_state)?.toUpperCase();
+  // 0 means "printing", but is also what stays behind between jobs; a failed job keeps its last stage.
+  const idle = state === "FAILED" || (id === 0 && (state === "IDLE" || state === "FINISH"));
+  return idle ? "idle" : (STAGES[id] ?? `unknown (stage ${id})`);
+}
+
 export interface PrinterStatus {
   state: string | null;
+  stage: string | null;
   jobName: string | null;
   progressPercent: number | null;
   layer: number | null;
@@ -186,6 +203,7 @@ export function parseStatus(print: JsonObject): PrinterStatus {
   const doorOpen = hexBit(print.stat, 23);
   return {
     state: state && (STATES[state.toUpperCase()] ?? state.toLowerCase()),
+    stage: parseStage(print),
     jobName: text(print.subtask_name) ?? text(print.gcode_file),
     progressPercent: whole(print.mc_percent),
     layer: whole(print.layer_num),
@@ -273,7 +291,7 @@ function parseUnit(unit: JsonObject, id: number, trayBits: unknown): AmsUnit {
     const slot = whole(tray.id);
     if (slot === null || slot > 3) continue;
     const spool = parseSpool(tray);
-    const present = hexBit(trayBits, firstBit + slot) ?? spool !== null;
+    const present = !saysNoSpool(tray) && (hexBit(trayBits, firstBit + slot) ?? spool !== null);
     slots.push({ slot: slot + 1, empty: !present, spool: present ? spool : null });
   }
   return {

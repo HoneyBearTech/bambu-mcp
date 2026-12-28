@@ -38,6 +38,7 @@ export function summarize({ print, info, complete }: PrinterSnapshot): string {
     `Firmware:       ${about.firmware ?? UNKNOWN}`,
     `Developer Mode: ${developerMode}`,
     `State:          ${status.state ?? UNKNOWN}`,
+    `Stage:          ${status.stage ?? UNKNOWN}`,
     `Job:            ${status.jobName ?? "none"}`,
     `Progress:       ${status.progressPercent ?? "?"}%, layer ${status.layer ?? "?"} of ${status.totalLayers ?? "?"}, ${status.minutesLeft ?? "?"} min left`,
     ...status.nozzles.map(
