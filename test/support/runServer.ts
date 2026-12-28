@@ -8,4 +8,7 @@ await runServer({
   ...(process.env.BAMBU_TEST_FRESHNESS_MS
     ? { freshnessMs: Number(process.env.BAMBU_TEST_FRESHNESS_MS) }
     : {}),
+  ...(process.env.BAMBU_TEST_REQUEST_INTERVAL_MS
+    ? { requestIntervalMs: Number(process.env.BAMBU_TEST_REQUEST_INTERVAL_MS) }
+    : {}),
 });

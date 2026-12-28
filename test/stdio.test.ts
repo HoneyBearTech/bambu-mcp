@@ -11,7 +11,7 @@ import {
   fixture,
   startFakePrinter,
   until,
-  unusedPort,
+  UNUSED_PORT,
 } from "./support/fakePrinter.js";
 
 const TOOLS = ["get_ams_status", "get_printer_errors", "get_printer_info", "get_printer_status"];
@@ -82,6 +82,7 @@ describe("the server, started as a chat app does", () => {
     assert.equal(now.activeErrors, 2);
     assert.equal(now.jobName, "job [hidden]", "even a job named after the access code is safe");
     assert.equal(now.warning, undefined);
+    assert.equal(now.notReportedYet, undefined);
 
     const ams = read(await server.callTool("get_ams_status"));
     assert.equal(ams.units.length, 2);
@@ -113,7 +114,7 @@ describe("the server, started as a chat app does", () => {
   });
 
   it("says the printer can't be reached when it is off", async () => {
-    const server = startServer(SERVER, printerSettings({ port: await unusedPort(), ca: "" }));
+    const server = startServer(SERVER, printerSettings({ port: UNUSED_PORT, ca: "" }));
     await server.initialize();
     for (const name of ["get_printer_status", "get_ams_status", "get_printer_errors"]) {
       const result = await server.callTool(name);
@@ -168,10 +169,34 @@ describe("the server, started as a chat app does", () => {
     assert.ok(Date.now() - started < 20_000, "it waited for data that never comes");
     assert.match(ams.message, /^The printer reported no AMS data\./);
     assert.deepEqual(ams.units, []);
-    assert.equal(ams.note, undefined, "the status counts as complete");
+    assert.deepEqual(ams.notReportedYet, ["AMS", "nozzles and tool head"]);
     assert.equal(now.state, "printing");
     assert.equal(now.nozzles[0].temperature.currentC, 245, "from the older fields");
-    assert.equal(now.note, undefined);
+    assert.deepEqual(now.notReportedYet, ["AMS", "nozzles and tool head"]);
+  });
+
+  it("never says there are no errors before the printer has reported its error list", async () => {
+    const printer = await printerWith({ print: { gcode_state: "RUNNING", mc_percent: 6 } });
+    const settings = { BAMBU_TIMEOUT_SECONDS: "2", BAMBU_TEST_REQUEST_INTERVAL_MS: "0" };
+    const server = startServer(SERVER, printerSettings(printer, settings));
+    await server.initialize();
+    for (let call = 0; call < 2; call++) {
+      const answer = read(await server.callTool("get_printer_errors"));
+      assert.equal(answer.errors, null);
+      assert.match(answer.message, /hasn't reported its error list yet/);
+      assert.deepEqual(answer.notReportedYet, ["error list", "AMS", "nozzles and tool head"]);
+    }
+    const now = read(await server.callTool("get_printer_status"));
+    assert.equal(now.activeErrors, null);
+    assert.match(now.activeErrorsNote, /hasn't reported its error list yet/);
+
+    const status = fixture("h2d").pushall;
+    status.print.hms = [{ attr: 50331904, code: 65543 }];
+    printer.setStatus(status);
+    const answer = read(await server.callTool("get_printer_errors"));
+    assert.equal(answer.errors.length, 1);
+    assert.equal(answer.message, undefined);
+    assert.equal(answer.notReportedYet, undefined);
   });
 
   it("lists at most 20 errors, and says how many it left out", async () => {
@@ -189,6 +214,10 @@ describe("the server, started as a chat app does", () => {
       const answer = read(await server.callTool("get_printer_errors"));
       assert.equal(answer.errors.length, 20);
       assert.equal(answer.leftOut, leftOut);
+      const now = read(await server.callTool("get_printer_status"));
+      assert.equal(now.activeErrors, count > 256 ? "at least 256" : count);
+      if (count > 256) assert.match(now.activeErrorsNote, /too long to read completely/);
+      else assert.equal(now.activeErrorsNote, undefined);
     }
   });
 

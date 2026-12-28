@@ -1,13 +1,14 @@
-export type JsonObject = Record<string, unknown>;
+import { isObject, type JsonObject } from "./json.js";
+import { STATUS_FIELDS } from "./sections.js";
+import { settleAms } from "./trays.js";
 
-export function isObject(value: unknown): value is JsonObject {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-// Real reports are about 7 levels deep with lists of a few dozen entries. The
-// limits only stop a broken or hostile device from exhausting the server.
+// Real reports are about 7 levels deep, with around 100 fields, lists of a few
+// dozen entries and 20 kB in all. The limits only stop a broken or hostile
+// device from exhausting the server.
 export const MAX_DEPTH = 32;
 export const MAX_LIST_LENGTH = 256;
+export const MAX_KEYS = 512;
+export const MAX_STATUS_BYTES = 2 * 1024 * 1024;
 
 // Lists whose entries describe separate parts of the printer. An update may
 // name only the part that changed, so these merge entry by entry on `id`.
@@ -21,6 +22,11 @@ const LISTS_MERGED_BY_ID = new Set([
   "vir_slot",
 ]);
 
+/** Counts what the limits left out of one update. */
+interface Tally {
+  dropped: number;
+}
+
 /** Entries' ids are sometimes numbers and sometimes strings ("0"). */
 function idOf(entry: unknown): string | undefined {
   if (!isObject(entry)) return undefined;
@@ -29,10 +35,9 @@ function idOf(entry: unknown): string | undefined {
     : undefined;
 }
 
-/** True when an AMS slot's `state` says there is no spool in it: bit 0 is clear. */
-export function saysNoSpool(tray: JsonObject): boolean {
-  const state = typeof tray.state === "string" ? Number(tray.state) : tray.state;
-  return typeof state === "number" && Number.isInteger(state) && (state & 1) === 0;
+function firstEntries(list: unknown[], tally: Tally): unknown[] {
+  tally.dropped += Math.max(0, list.length - MAX_LIST_LENGTH);
+  return list.slice(0, MAX_LIST_LENGTH);
 }
 
 function mergeListById(
@@ -40,6 +45,7 @@ function mergeListById(
   update: unknown[],
   path: string,
   depth: number,
+  tally: Tally,
 ): unknown[] {
   // A Map keeps the order in which the entries first appeared.
   const byId = new Map<string, JsonObject>();
@@ -47,49 +53,88 @@ function mergeListById(
     const id = idOf(entry);
     if (id !== undefined && isObject(entry)) byId.set(id, entry);
   }
-  for (const entry of update.slice(0, MAX_LIST_LENGTH)) {
+  for (const entry of firstEntries(update, tally)) {
     const id = idOf(entry);
     if (id === undefined || !isObject(entry)) continue;
-    if (!byId.has(id) && byId.size >= MAX_LIST_LENGTH) continue;
-    // Start over for an emptied slot, so the old spool's details can't come back.
-    // Older firmware sends no state, and reports such a slot as nothing but its id.
-    const startOver =
-      path === "ams.ams.tray" && (saysNoSpool(entry) || Object.keys(entry).length === 1);
-    byId.set(id, mergeReport(startOver ? {} : (byId.get(id) ?? {}), entry, path, depth + 1));
+    if (!byId.has(id) && byId.size >= MAX_LIST_LENGTH) {
+      tally.dropped += 1;
+      continue;
+    }
+    byId.set(id, mergeObject(byId.get(id) ?? {}, entry, path, depth + 1, tally));
   }
   return [...byId.values()];
 }
 
 /** The merged value of one field. New values are copied, so the limits hold for all of them. */
-function mergeValue(existing: unknown, value: unknown, path: string, depth: number): unknown {
+function mergeValue(
+  existing: unknown,
+  value: unknown,
+  path: string,
+  depth: number,
+  tally: Tally,
+): unknown {
   if (depth > MAX_DEPTH) throw new Error("the report is nested too deeply");
   if (isObject(value)) {
-    return mergeReport(isObject(existing) ? existing : {}, value, path, depth);
+    return mergeObject(isObject(existing) ? existing : {}, value, path, depth, tally);
   }
   if (!Array.isArray(value)) return value;
   if (LISTS_MERGED_BY_ID.has(path)) {
-    return mergeListById(Array.isArray(existing) ? existing : [], value, path, depth);
+    return mergeListById(Array.isArray(existing) ? existing : [], value, path, depth, tally);
   }
-  return value
-    .slice(0, MAX_LIST_LENGTH)
-    .map((entry) => mergeValue(undefined, entry, `${path}[]`, depth + 1));
+  return firstEntries(value, tally).map((entry) =>
+    mergeValue(undefined, entry, `${path}[]`, depth + 1, tally),
+  );
+}
+
+function mergeObject(
+  previous: JsonObject,
+  update: JsonObject,
+  path: string,
+  depth: number,
+  tally: Tally,
+): JsonObject {
+  const result: JsonObject = { ...previous };
+  let keys = Object.keys(result).length;
+  for (const [key, value] of Object.entries(update)) {
+    if (key === "__proto__") continue;
+    const known = Object.hasOwn(result, key);
+    if (!known) {
+      // The fields the tools read always fit, however much else was sent first.
+      if (keys >= MAX_KEYS && !(path === "" && STATUS_FIELDS.has(key))) {
+        tally.dropped += 1;
+        continue;
+      }
+      keys += 1;
+    }
+    const childPath = path ? `${path}.${key}` : key;
+    result[key] = mergeValue(known ? result[key] : undefined, value, childPath, depth + 1, tally);
+  }
+  return result;
+}
+
+function sizeOf(report: JsonObject): number {
+  return Buffer.byteLength(JSON.stringify(report));
 }
 
 /**
  * Applies an update to the last known status and returns a new object. Fields
- * the update doesn't mention keep their value. Throws when the update is
- * nested too deeply to be a real report.
+ * the update doesn't mention keep their value. Throws when the update can't be
+ * a real report. `onDrop` hears how many entries the limits left out.
  */
 export function mergeReport(
   previous: JsonObject,
   update: JsonObject,
-  path = "",
-  depth = 0,
+  onDrop: (count: number) => void = () => {},
 ): JsonObject {
-  const result: JsonObject = { ...previous };
-  for (const [key, value] of Object.entries(update)) {
-    if (key === "__proto__") continue;
-    result[key] = mergeValue(result[key], value, path ? `${path}.${key}` : key, depth + 1);
+  const tally: Tally = { dropped: 0 };
+  let result = settleAms(mergeObject(previous, update, "", 0, tally), update);
+  if (sizeOf(result) > MAX_STATUS_BYTES) {
+    const fields = Object.entries(result);
+    const needed = fields.filter(([name]) => STATUS_FIELDS.has(name));
+    tally.dropped += fields.length - needed.length;
+    result = Object.fromEntries(needed);
+    if (sizeOf(result) > MAX_STATUS_BYTES) throw new Error("the status is too large to keep");
   }
+  if (tally.dropped > 0) onDrop(tally.dropped);
   return result;
 }

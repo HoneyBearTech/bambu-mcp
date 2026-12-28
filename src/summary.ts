@@ -1,14 +1,15 @@
 import type { PrinterSnapshot } from "./connection.js";
 import {
   parseAms,
-  parseErrors,
   parseInfo,
   parseStatus,
+  readErrors,
   type Spool,
   type Temperature,
 } from "./status.js";
 
 const UNKNOWN = "not reported";
+const MAX_ERRORS = 20;
 
 function temperature(value: Temperature | null): string {
   if (!value) return UNKNOWN;
@@ -26,11 +27,11 @@ function spool(value: Spool | null, empty: boolean): string {
 }
 
 /** The short text `npm run check-printer` prints. */
-export function summarize({ print, info, complete }: PrinterSnapshot): string {
+export function summarize({ print, info, missing }: PrinterSnapshot): string {
   const about = parseInfo(print, info);
   const status = parseStatus(print);
   const ams = parseAms(print);
-  const errors = parseErrors(print);
+  const { faults, listReported, truncated } = readErrors(print);
   const developerMode = about.developerMode === null ? UNKNOWN : about.developerMode ? "on" : "off";
 
   const lines = [
@@ -57,9 +58,16 @@ export function summarize({ print, info, complete }: PrinterSnapshot): string {
       (external) =>
         `External spool (${external.feedsNozzle}): ${spool(external.spool, external.empty)}`,
     ),
-    errors.length === 0 ? "Errors:         none" : "Errors:",
-    ...errors.map((error) => `  ${error.code} (${error.severity ?? error.kind}): ${error.link}`),
+    ...(listReported ? [] : ["Error list:     not reported yet"]),
+    ...(faults.length > 0 ? ["Errors:"] : listReported ? ["Errors:         none"] : []),
+    ...faults
+      .slice(0, MAX_ERRORS)
+      .map((error) => `  ${error.code} (${error.severity ?? error.kind}): ${error.link}`),
   ];
-  if (!complete) lines.push("Note: the printer sent only part of its status in time.");
+  if (faults.length > MAX_ERRORS) {
+    const left = faults.length - MAX_ERRORS;
+    lines.push(`  and ${truncated ? "at least " : ""}${left} more`);
+  }
+  if (missing.length > 0) lines.push(`Not reported by the printer yet: ${missing.join(", ")}.`);
   return lines.join("\n");
 }

@@ -338,7 +338,7 @@ describe("missing and odd values", () => {
           summarize({
             print,
             info: undefined,
-            complete: false,
+            missing: [],
             updatedAt: new Date(),
             stale: false,
           });

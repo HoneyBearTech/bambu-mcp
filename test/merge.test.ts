@@ -1,7 +1,15 @@
 import "./setup.js";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { MAX_DEPTH, MAX_LIST_LENGTH, mergeReport } from "../src/merge.js";
+import { isObject } from "../src/json.js";
+import {
+  MAX_DEPTH,
+  MAX_KEYS,
+  MAX_LIST_LENGTH,
+  MAX_STATUS_BYTES,
+  mergeReport,
+} from "../src/merge.js";
+import { missingSections } from "../src/sections.js";
 import { parseAms, parseErrors, parseStatus } from "../src/status.js";
 import { fixture } from "./support/fakePrinter.js";
 
@@ -56,7 +64,8 @@ describe("merging updates", () => {
   it("empties a slot that is reported as only its id", () => {
     const after = mergeReport(full(), { ams: { ams: [{ id: "0", tray: [{ id: "1" }] }] } });
     const tray = (after as any).ams.ams[0].tray;
-    assert.deepEqual(tray[1], { id: "1" });
+    assert.deepEqual(Object.keys(tray[1]), ["id"]);
+    assert.equal(parseAms(after).units[0]!.slots[1]!.empty, true);
     assert.equal(tray.length, 4);
   });
 
@@ -73,6 +82,90 @@ describe("merging updates", () => {
       });
       assert.deepEqual(slot(reinserted), { slot: 2, empty: false, spool: null });
     }
+  });
+
+  it("believes whatever last said that a spool is there", () => {
+    const slot = (report: any) => parseAms(report).units[0]!.slots[1]!;
+    const change = (report: any, tray: object[], bits?: string) =>
+      mergeReport(report, {
+        ams: { ...(bits ? { tray_exist_bits: bits } : {}), ams: [{ id: "0", tray }] },
+      });
+    const removed = change(full(), [{ id: "1", state: 10 }], "fd");
+    assert.equal(slot(removed).empty, true);
+
+    const petg = { type: "PETG", name: null, color: null, remainingPercent: null };
+    // The presence bit and new details, without the state.
+    const both = change(removed, [{ id: "1", tray_type: "PETG" }], "ff");
+    assert.deepEqual(slot(both), { slot: 2, empty: false, spool: petg });
+    // Only the details.
+    const details = change(removed, [{ id: "1", tray_type: "PETG" }]);
+    assert.deepEqual(slot(details), { slot: 2, empty: false, spool: petg });
+    // Only the bit: there is a spool, but not the old one's details.
+    const bit = change(removed, [], "ff");
+    assert.deepEqual(slot(bit), { slot: 2, empty: false, spool: null });
+    // The state is newer than the cleared bit.
+    const state = change(removed, [{ id: "1", state: 11 }]);
+    assert.equal(slot(state).empty, false);
+
+    // And the other way round: a cleared bit is newer than the state in the full report.
+    const gone = change(full(), [], "fd");
+    assert.deepEqual(slot(gone), { slot: 2, empty: true, spool: null });
+    assert.equal(slot(change(gone, [], "ff")).spool, null);
+    // An unrelated change says nothing about the spool.
+    const warmer = mergeReport(removed, { ams: { ams: [{ id: "0", temp: "30" }] } });
+    assert.equal(slot(warmer).empty, true);
+  });
+
+  it("doesn't bring back the details of a unit that was unplugged", () => {
+    const unplugged = mergeReport(full(), { ams: { ams_exist_bits: "2" } });
+    const replugged = mergeReport(unplugged, {
+      ams: { ams_exist_bits: "3", ams: [{ id: "0", temp: "20" }] },
+    });
+    assert.deepEqual(parseAms(replugged).units.find((unit) => unit.id === 0)!.slots, []);
+    assert.deepEqual(missingSections(replugged), ["AMS"], "its slots haven't been reported");
+  });
+
+  it("limits the number of fields, but always keeps the ones the tools read", () => {
+    const junk = (from: number, count: number) =>
+      Object.fromEntries(Array.from({ length: count }, (_, index) => [`junk${from + index}`, 1]));
+    let report = {};
+    let slowest = 0;
+    let dropped = 0;
+    for (let round = 0; round < 30; round++) {
+      const update = { ...junk(round * 70_000, 70_000), deep: junk(round * 1_000, 1_000) };
+      const started = Date.now();
+      report = mergeReport(report, update, (count) => {
+        dropped += count;
+      });
+      slowest = Math.max(slowest, Date.now() - started);
+    }
+    assert.ok(slowest < 5_000, `one merge took ${slowest} ms`);
+    assert.equal(Object.keys(report).length, MAX_KEYS);
+    assert.ok(dropped > 2_000_000);
+    const status = parseStatus(mergeReport(report, full()));
+    assert.equal(status.state, "printing");
+    assert.equal(status.nozzles.length, 2);
+  });
+
+  it("limits the total size, dropping what the tools don't read first", () => {
+    const large = (name: string, count: number) =>
+      Object.fromEntries(
+        Array.from({ length: count }, (_, index) => [`${name}${index}`, "é".repeat(10_000)]),
+      );
+    let dropped = 0;
+    const after = mergeReport(full(), large("junk", 200), (count) => {
+      dropped = count;
+    });
+    assert.ok(Buffer.byteLength(JSON.stringify(after)) < MAX_STATUS_BYTES);
+    assert.ok(dropped >= 200);
+    assert.equal(parseStatus(after).nozzles.length, 2);
+    assert.throws(() => mergeReport(full(), { ipcam: large("x", 200) }), /too large to keep/);
+  });
+
+  it("isn't confused by names that every object has", () => {
+    const after = mergeReport({}, { constructor: { a: 1 }, toString: 5 } as any);
+    assert.ok(isObject(after.constructor));
+    assert.deepEqual(Object.keys(after).sort(), ["constructor", "toString"]);
   });
 
   it("keeps the spool when only its state changes and it is still there", () => {

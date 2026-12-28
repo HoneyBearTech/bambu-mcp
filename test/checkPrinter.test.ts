@@ -2,7 +2,7 @@ import "./setup.js";
 import assert from "node:assert/strict";
 import { after, describe, it } from "node:test";
 import { printerSettings, start } from "./support/child.js";
-import { ACCESS_CODE, startFakePrinter, until, unusedPort } from "./support/fakePrinter.js";
+import { ACCESS_CODE, startFakePrinter, until, UNUSED_PORT } from "./support/fakePrinter.js";
 
 const cleanups: (() => unknown)[] = [];
 after(async () => {
@@ -37,9 +37,7 @@ describe("npm run check-printer", () => {
   });
 
   it("fails with a clear message when the printer is off", async () => {
-    const { code, stdout, stderr } = await run(
-      printerSettings({ port: await unusedPort(), ca: "" }),
-    );
+    const { code, stdout, stderr } = await run(printerSettings({ port: UNUSED_PORT, ca: "" }));
     assert.equal(code, 1);
     assert.equal(stdout, "");
     assert.match(stderr, /^Check failed: The printer can't be reached/);

@@ -3,8 +3,8 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { ConfigError, isTlsVerifySkipped, TLS_SKIP_WARNING } from "./config.js";
 import { type PrinterConnection, PrinterError, type PrinterSnapshot } from "./connection.js";
 import { errorMessage, log, redact } from "./log.js";
-import { MAX_LIST_LENGTH } from "./merge.js";
-import { parseAms, parseErrors, parseInfo, parseStatus } from "./status.js";
+import type { JsonObject } from "./json.js";
+import { parseAms, parseInfo, parseStatus, readErrors } from "./status.js";
 
 /** Gives the one connection, or throws a ConfigError when settings are missing. */
 export type GetConnection = () => PrinterConnection;
@@ -15,8 +15,36 @@ const MAX_ERRORS = 20;
 const NO_AMS_DATA =
   "The printer reported no AMS data. It may have no AMS connected, or its firmware may not report it.";
 
-const PARTIAL_NOTE =
-  "The printer didn't send its full status in time, so some fields may be missing. Try again shortly.";
+const NO_ERROR_LIST =
+  "The printer hasn't reported its error list yet, so it isn't known whether there are (more) errors.";
+
+/** How many errors are active, without ever calling an unknown number zero. */
+function errorCount(print: JsonObject): object {
+  const { faults, listReported, truncated } = readErrors(print);
+  if (!listReported) {
+    return {
+      activeErrors: faults.length > 0 ? `at least ${faults.length}` : null,
+      activeErrorsNote: NO_ERROR_LIST,
+    };
+  }
+  if (!truncated) return { activeErrors: faults.length };
+  return {
+    activeErrors: `at least ${faults.length}`,
+    activeErrorsNote: "The printer's error list was too long to read completely.",
+  };
+}
+
+function errorList(print: JsonObject): object {
+  const { faults, listReported, truncated } = readErrors(print);
+  const left = faults.length - MAX_ERRORS;
+  return {
+    ...(listReported ? {} : { message: NO_ERROR_LIST }),
+    errors: listReported || faults.length > 0 ? faults.slice(0, MAX_ERRORS) : null,
+    ...(left > 0
+      ? { leftOut: `${truncated ? "At least " : ""}${left} more errors are not listed here.` }
+      : {}),
+  };
+}
 
 function describeProblem(error: unknown): string {
   if (error instanceof PrinterError || error instanceof ConfigError) return error.message;
@@ -37,7 +65,7 @@ function freshness(snapshot: PrinterSnapshot): object {
   return {
     lastReport: snapshot.updatedAt.toISOString(),
     lastReportSecondsAgo: secondsAgo(snapshot),
-    ...(snapshot.complete ? {} : { note: PARTIAL_NOTE }),
+    ...(snapshot.missing.length > 0 ? { notReportedYet: snapshot.missing } : {}),
   };
 }
 
@@ -82,7 +110,7 @@ export function registerTools(server: McpServer, getConnection: GetConnection): 
     "What the Bambu Lab H2D is doing right now: job, stage, progress, layer, minutes left, speed, the " +
       "temperatures of both nozzles, the bed and the chamber (in °C, current and target; target 0 " +
       "means off), the door and the mounted tool head. Null means the printer didn't report it. Read-only.",
-    ({ print }) => ({ ...parseStatus(print), activeErrors: parseErrors(print).length }),
+    ({ print }) => ({ ...parseStatus(print), ...errorCount(print) }),
   );
 
   register(
@@ -101,19 +129,9 @@ export function registerTools(server: McpServer, getConnection: GetConnection): 
     "get_printer_errors",
     "Printer errors",
     "The Bambu Lab H2D's active error codes, each with a link to look it up on Bambu Lab's support " +
-      "site. An empty list means no active errors. Read-only.",
-    ({ print }) => {
-      const errors = parseErrors(print);
-      const left = errors.length - MAX_ERRORS;
-      return {
-        errors: errors.slice(0, MAX_ERRORS),
-        ...(left > 0
-          ? {
-              leftOut: `${errors.length >= MAX_LIST_LENGTH ? "At least " : ""}${left} more errors are not listed here.`,
-            }
-          : {}),
-      };
-    },
+      "site. An empty list means no active errors; null means the printer hasn't reported them yet. " +
+      "Read-only.",
+    ({ print }) => errorList(print),
   );
 
   server.registerTool(

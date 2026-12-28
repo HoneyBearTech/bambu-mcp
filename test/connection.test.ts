@@ -6,7 +6,7 @@ import { after, describe, it } from "node:test";
 import { BAMBU_CA_CERTIFICATES } from "../src/bambuCa.js";
 import { checkPrinterIdentity, PrinterConnection, PrinterError } from "../src/connection.js";
 import { registerSecret } from "../src/log.js";
-import { parseStatus } from "../src/status.js";
+import { parseAms, parseErrors, parseStatus } from "../src/status.js";
 import { createAuthority } from "./support/certificates.js";
 import {
   ACCESS_CODE,
@@ -17,7 +17,7 @@ import {
   startFakePrinter,
   testConfig,
   until,
-  unusedPort,
+  UNUSED_PORT,
 } from "./support/fakePrinter.js";
 
 const cleanups: (() => Promise<void>)[] = [];
@@ -56,8 +56,8 @@ async function failure(connection: PrinterConnection): Promise<string> {
 describe("proving it is the right printer", () => {
   it("connects when the certificate is signed by a trusted authority and names the serial", async () => {
     const printer = await printerWith();
-    const { print, info, complete } = await connect(printer).getSnapshot({ waitForInfo: true });
-    assert.equal(complete, true);
+    const { print, info, missing } = await connect(printer).getSnapshot({ waitForInfo: true });
+    assert.deepEqual(missing, []);
     assert.equal(print.gcode_state, "RUNNING");
     assert.ok(info);
     assert.deepEqual(printer.logins, [{ username: "bblp", password: ACCESS_CODE }]);
@@ -113,7 +113,7 @@ describe("proving it is the right printer", () => {
     const printer = await printerWith({ commonName: "SOMETHING-ELSE" });
     const other = await createAuthority("Someone Else");
     const connection = connect(printer, { skipTlsVerify: true }, { ca: [other.pem] });
-    assert.equal((await connection.getSnapshot()).complete, true);
+    assert.deepEqual((await connection.getSnapshot()).missing, []);
   });
 
   it("ships Bambu's authorities complete and in date", () => {
@@ -135,7 +135,7 @@ describe("proving it is the right printer", () => {
 
 describe("when the printer doesn't answer", () => {
   it("says so when nothing listens at the address", async () => {
-    const connection = new PrinterConnection(testConfig(), { port: await unusedPort() });
+    const connection = new PrinterConnection(testConfig(), { port: UNUSED_PORT });
     assert.match(await failure(connection), /can't be reached.*ECONNREFUSED/);
   });
 
@@ -174,7 +174,7 @@ describe("when the printer doesn't answer", () => {
     printer.dropClients();
     await until(() => !connection.connected, "the old connection is gone");
     printer.setStatus(fixture("h2d").pushall);
-    assert.equal((await connection.getSnapshot()).complete, true);
+    assert.deepEqual((await connection.getSnapshot()).missing, []);
   });
 });
 
@@ -235,13 +235,18 @@ describe("keeping the status up to date", () => {
   it("returns what it has, marked incomplete, when only updates arrive", async () => {
     const printer = await printerWith({ status: { print: { gcode_state: "IDLE" } } });
     const snapshot = await connect(printer, { timeoutMs: 700 }).getSnapshot();
-    assert.equal(snapshot.complete, false);
+    assert.deepEqual(snapshot.missing, [
+      "job status",
+      "error list",
+      "AMS",
+      "nozzles and tool head",
+    ]);
     assert.equal(snapshot.print.gcode_state, "IDLE");
   });
 });
 
 describe("when the printer goes quiet", () => {
-  const quiet = { freshnessMs: 200 };
+  const quiet = { freshnessMs: 200, requestIntervalMs: 0 };
   const pushalls = (printer: FakePrinter) =>
     printer.requests.filter(({ body }) => body.pushing?.command === "pushall").length;
   const goStale = () => new Promise((resolve) => setTimeout(resolve, 300));
@@ -275,16 +280,72 @@ describe("when the printer goes quiet", () => {
     assert.equal(second.print.gcode_state, "RUNNING");
   });
 
-  it("keeps the AMS and nozzles when a small update looks like the answer", async () => {
-    const printer = await printerWith();
+  it("loses nothing when only a small update answers", async () => {
+    const status = fixture("h2d").pushall;
+    status.print.hms = [{ attr: 0x03000100, code: 0x00010007 }];
+    const printer = await printerWith({ status });
     const connection = connect(printer, {}, quiet);
     await connection.getSnapshot();
-    printer.setStatus({ print: { gcode_state: "PAUSE", mc_percent: 50 } });
+    printer.setStatus({
+      print: {
+        gcode_state: "PAUSE",
+        mc_percent: 50,
+        ams: { ams: [{ id: "0", humidity: "3" }] },
+        device: { extruder: { info: [{ id: 1, temp: 50 }] } },
+      },
+    });
     await goStale();
-    const { print } = await connection.getSnapshot();
-    assert.equal(print.gcode_state, "PAUSE");
-    const { ams, device } = fixture("h2d").pushall.print;
-    assert.deepEqual({ ams: print.ams, device: print.device }, { ams, device });
+    const { print, missing, stale } = await connection.getSnapshot();
+    assert.deepEqual([missing, stale], [[], false]);
+    const now = parseStatus(print);
+    const { units } = parseAms(print);
+    assert.deepEqual([now.state, now.progressPercent, now.jobName], ["paused", 50, "Sample print"]);
+    assert.deepEqual(
+      now.nozzles.map((nozzle) => nozzle.temperature!.currentC),
+      [245, 50],
+    );
+    assert.deepEqual(
+      units.map((unit) => [unit.humidityLevel, unit.slots.length]),
+      [
+        [3, 4],
+        [5, 4],
+      ],
+    );
+    assert.equal(parseErrors(print).length, 1);
+  });
+
+  it("isn't reassured by messages that say nothing about the status", async () => {
+    const printer = await printerWith();
+    const connection = connect(printer, { timeoutMs: 700 }, quiet);
+    const first = await connection.getSnapshot();
+    printer.setStatus({
+      print: { command: "push_status", sequence_id: "7", msg: 1, ams: {}, unheard_of: 1 },
+    });
+    await goStale();
+    const second = await connection.getSnapshot();
+    assert.equal(second.stale, true);
+    assert.deepEqual(second.updatedAt, first.updatedAt);
+  });
+
+  it("keeps asking until the essential parts have come, but not too often", async () => {
+    const core = { print: { gcode_state: "RUNNING", mc_percent: 6 } };
+    const printer = await printerWith({ status: core });
+    const connection = connect(printer, { timeoutMs: 1_000 }, { requestIntervalMs: 1_500 });
+    const first = await connection.getSnapshot();
+    assert.deepEqual(first.missing, ["error list", "AMS", "nozzles and tool head"]);
+    assert.equal(pushalls(printer), 1);
+    printer.setStatus(fixture("h2d").pushall);
+    const second = await connection.getSnapshot();
+    assert.deepEqual(second.missing, []);
+    assert.equal(pushalls(printer), 2);
+  });
+
+  it("doesn't repeat a request within the interval", async () => {
+    const printer = await printerWith({ status: null });
+    const connection = connect(printer, { timeoutMs: 400 });
+    await failure(connection);
+    await failure(connection);
+    assert.equal(pushalls(printer), 1);
   });
 
   it("doesn't ask again while reports are fresh", async () => {
@@ -297,10 +358,10 @@ describe("when the printer goes quiet", () => {
 
   it("asks again on the next call when the first request went unanswered", async () => {
     const printer = await printerWith({ ignoreRequests: 1 });
-    const connection = connect(printer, { timeoutMs: 1_500 });
+    const connection = connect(printer, { timeoutMs: 1_500 }, { requestIntervalMs: 0 });
     assert.match(await failure(connection), /sent no status in time/);
     assert.equal(connection.connected, true);
-    assert.equal((await connection.getSnapshot()).complete, true);
+    assert.deepEqual((await connection.getSnapshot()).missing, []);
     assert.equal(pushalls(printer), 2);
     assert.equal(printer.connectionsSeen, 1, "on the same connection");
   });
@@ -359,7 +420,7 @@ describe("messages that can't be real", () => {
     await connection.getSnapshot();
     await printer.sendReport("x".repeat(8 * 1024 * 1024));
     await until(() => !connection.connected, "it hung up");
-    assert.equal((await connection.getSnapshot()).complete, true);
+    assert.deepEqual((await connection.getSnapshot()).missing, []);
     assert.equal(printer.connectionsSeen, 2);
   });
 });
@@ -396,7 +457,7 @@ describe("being a polite client", () => {
     await until(() => !connection.connected, "the drop is noticed");
     await new Promise((resolve) => setTimeout(resolve, 500));
     assert.equal(printer.connectionsSeen, 1, "no reconnecting in the background");
-    assert.equal((await connection.getSnapshot()).complete, true);
+    assert.deepEqual((await connection.getSnapshot()).missing, []);
     assert.equal(printer.connectionsSeen, 2);
   });
 

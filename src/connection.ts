@@ -7,7 +7,9 @@ import { MqttClient } from "mqtt";
 import { BAMBU_CA_CERTIFICATES } from "./bambuCa.js";
 import type { PrinterConfig } from "./config.js";
 import { errorMessage, log } from "./log.js";
-import { isObject, mergeReport, type JsonObject } from "./merge.js";
+import { isObject, type JsonObject } from "./json.js";
+import { mergeReport } from "./merge.js";
+import { hasStatus, isComplete, missingSections, type Section } from "./sections.js";
 
 /** A problem worded for the person using the tool. Never holds the address, serial or access code. */
 export class PrinterError extends Error {}
@@ -18,6 +20,8 @@ export interface ConnectionOptions {
   ca?: readonly string[];
   /** How old the last report may be. Only the tests shorten it. */
   freshnessMs?: number;
+  /** The shortest time between two requests for the full status. Only the tests shorten it. */
+  requestIntervalMs?: number;
 }
 
 export interface PrinterSnapshot {
@@ -25,9 +29,9 @@ export interface PrinterSnapshot {
   print: JsonObject;
   /** The `info` reply with the firmware modules, once the printer has sent it. */
   info: JsonObject | undefined;
-  /** False when the printer sent only updates, never the full status we asked for. */
-  complete: boolean;
-  /** When the printer last reported anything. */
+  /** What the printer hasn't reported since this connection was opened. */
+  missing: Section[];
+  /** When the printer last reported something about its status. */
   updatedAt: Date;
   /** True when that is too long ago and the printer didn't answer a new request either. */
   stale: boolean;
@@ -37,6 +41,8 @@ const MQTT_TLS_PORT = 8883;
 const KEEPALIVE_SECONDS = 20;
 /** The printer reports every few seconds. After this long without a report, ask before answering. */
 const FRESHNESS_MS = 30_000;
+/** Don't ask for the full status more often than this. */
+const REQUEST_INTERVAL_MS = 5_000;
 /** Real reports are far smaller. Anything larger is ignored. */
 const MAX_MESSAGE_BYTES = 1024 * 1024;
 /** Hang up when this much arrives without completing a message, instead of storing it. */
@@ -45,14 +51,6 @@ const MAX_UNFINISHED_BYTES = 2 * MAX_MESSAGE_BYTES;
 const FULL_STATUS_MAX_AGE_MS = 5 * 60_000;
 const VERSION_WAIT_MS = 2_000;
 const CLOSE_TIMEOUT_MS = 1_000;
-
-/**
- * What makes a report count as the full status. Nothing more is required: a
- * printer without an AMS, or other firmware, may leave whole blocks out.
- */
-const FULL_STATUS_FIELDS = ["gcode_state", "mc_percent"];
-/** Blocks a full status may leave out, but that must not be lost once reported. */
-const OPTIONAL_BLOCKS = ["ams", "device"];
 
 const UNREACHABLE =
   "The printer can't be reached. Check that it is switched on, on the same network as this " +
@@ -114,15 +112,14 @@ export class PrinterConnection {
   readonly #port: number;
   readonly #ca: readonly string[];
   readonly #freshnessMs: number;
+  readonly #requestIntervalMs: number;
   #opening: Promise<void> | undefined;
-  #refreshing: Promise<boolean> | undefined;
+  #refreshing: Promise<void> | undefined;
   #socket: tls.TLSSocket | undefined;
   #client: MqttClient | undefined;
   #closed = false;
   #print: JsonObject | undefined;
   #info: JsonObject | undefined;
-  #complete = false;
-  #awaitingFullStatus = false;
   #askedAt = 0;
   #updatedAt = new Date(0);
   readonly #waiters = new Set<() => void>();
@@ -132,6 +129,7 @@ export class PrinterConnection {
     this.#port = options.port ?? MQTT_TLS_PORT;
     this.#ca = options.ca ?? BAMBU_CA_CERTIFICATES;
     this.#freshnessMs = options.freshnessMs ?? FRESHNESS_MS;
+    this.#requestIntervalMs = options.requestIntervalMs ?? REQUEST_INTERVAL_MS;
   }
 
   get connected(): boolean {
@@ -146,8 +144,8 @@ export class PrinterConnection {
   async getSnapshot(options: { waitForInfo?: boolean } = {}): Promise<PrinterSnapshot> {
     const deadline = Date.now() + this.#config.timeoutMs;
     await this.#ensureOpen();
-    if (!this.#complete || this.#isStale()) {
-      // Ask again on every call that needs it: the last request may have gone unanswered.
+    if (!this.#isComplete() || this.#isStale()) {
+      // On every call that needs it: the last request may have gone unanswered.
       this.#refreshing ??= this.#refresh(deadline).finally(() => {
         this.#refreshing = undefined;
       });
@@ -164,7 +162,7 @@ export class PrinterConnection {
 
     // Only now: the connection can drop during either wait, and takes the status with it.
     const print = this.#print;
-    if (!print || (!this.#complete && !("gcode_state" in print))) {
+    if (!print || !("gcode_state" in print)) {
       throw new PrinterError(
         this.#client
           ? "The printer can't be reached: it accepted the connection but sent no status in time. " +
@@ -176,7 +174,7 @@ export class PrinterConnection {
     return {
       print,
       info: this.#info,
-      complete: this.#complete,
+      missing: missingSections(print),
       updatedAt: this.#updatedAt,
       stale: this.#isStale(),
     };
@@ -186,15 +184,27 @@ export class PrinterConnection {
     return Date.now() - this.#updatedAt.getTime() > this.#freshnessMs;
   }
 
-  /** Requests the full status and waits for it, or for any new report when there already is one. */
-  #refresh(deadline: number): Promise<boolean> {
-    const hadStatus = this.#complete;
+  #isComplete(): boolean {
+    return this.#print !== undefined && isComplete(this.#print);
+  }
+
+  /**
+   * Asks for the full status and waits until nothing essential is missing and,
+   * if nothing was, for any new report.
+   */
+  async #refresh(deadline: number): Promise<void> {
+    const wasComplete = this.#isComplete();
     const before = this.#updatedAt;
+    const done = () => this.#isComplete() && (!wasComplete || this.#updatedAt !== before);
+
+    const mayAskAt = this.#askedAt + this.#requestIntervalMs;
+    if (Date.now() < mayAskAt) {
+      // The last request may still be answered. Ask again only once enough time has passed.
+      const answered = await this.#waitUntil(done, Math.min(mayAskAt, deadline));
+      if (answered || !this.#client || Date.now() >= deadline) return;
+    }
     this.#askForFullStatus();
-    return this.#waitUntil(
-      () => this.#complete && (!hadStatus || this.#updatedAt !== before),
-      deadline,
-    );
+    await this.#waitUntil(done, deadline);
   }
 
   /** Says goodbye to the printer, which frees its connection slot, and stays closed. */
@@ -341,7 +351,6 @@ export class PrinterConnection {
   }
 
   #askForFullStatus(): void {
-    this.#awaitingFullStatus = true;
     this.#askedAt = Date.now();
     this.#publish({ pushing: { sequence_id: "0", command: "pushall" } });
   }
@@ -389,18 +398,11 @@ export class PrinterConnection {
     // Other commands are answers to other programs' requests, not status.
     if (!isObject(print)) return;
     if (print.command !== undefined && print.command !== "push_status") return;
-    if (this.#awaitingFullStatus && FULL_STATUS_FIELDS.every((field) => field in print)) {
-      // A fresh start, so units that were unplugged since don't linger. But a small
-      // update can look like a full status: merge it if it would lose a whole block.
-      const known = this.#print ?? {};
-      const losesBlock = OPTIONAL_BLOCKS.some((block) => block in known && !(block in print));
-      this.#print = mergeReport(losesBlock ? known : {}, print);
-      this.#awaitingFullStatus = false;
-      this.#complete = true;
-    } else {
-      this.#print = mergeReport(this.#print ?? {}, print);
-    }
-    this.#updatedAt = new Date();
+    // Always merged, never replaced: no report is sure to hold everything.
+    this.#print = mergeReport(this.#print ?? {}, print, (count) =>
+      log(`Left ${count} entries out of an oversized report from the printer.`),
+    );
+    if (hasStatus(print)) this.#updatedAt = new Date();
   }
 
   /** Forgets the connection and the status that came with it. */
@@ -411,8 +413,8 @@ export class PrinterConnection {
     this.#socket = undefined;
     this.#print = undefined;
     this.#info = undefined;
-    this.#complete = false;
-    this.#awaitingFullStatus = false;
+    this.#askedAt = 0;
+    this.#updatedAt = new Date(0);
     client?.end(true);
     socket?.destroy();
     this.#wake();

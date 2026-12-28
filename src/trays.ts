@@ -1,0 +1,103 @@
+import { isObject, type JsonObject } from "./json.js";
+
+// Whether an AMS slot holds a spool is reported in three ways, not always
+// together: the slot's own `state`, the AMS block's presence bits, and the
+// filament details. Whichever came last is right, so this is settled when an
+// update is merged and remembered with the slot.
+
+/** Not a string key, so nothing the printer sends can set or change it. */
+const HAS_SPOOL = Symbol("has spool");
+type Tray = JsonObject & { [HAS_SPOOL]?: boolean };
+
+const FILAMENT_FIELDS = ["tray_type", "tray_color", "tray_sub_brands", "tray_info_idx"];
+
+/** Flag fields are hex strings that can be longer than 32 bits. */
+export function hexBits(value: unknown): bigint | null {
+  return typeof value === "string" && /^[0-9a-fA-F]{1,32}$/.test(value)
+    ? BigInt(`0x${value}`)
+    : null;
+}
+
+export function hexBit(value: unknown, bit: number): boolean | null {
+  const bits = hexBits(value);
+  return bits === null ? null : ((bits >> BigInt(bit)) & 1n) === 1n;
+}
+
+function idNumber(entry: JsonObject): number | null {
+  const id = typeof entry.id === "string" && entry.id ? Number(entry.id) : entry.id;
+  return typeof id === "number" && Number.isInteger(id) && id >= 0 && id <= 255 ? id : null;
+}
+
+/** Is this AMS unit plugged in? Bits 0-3 are AMS units 0-3, bits 4-11 AMS HT units 128-135. */
+export function unitExists(existBits: unknown, unitId: number): boolean | null {
+  return hexBit(existBits, unitId >= 128 ? 4 + (unitId - 128) : unitId);
+}
+
+/** What one report says about a slot, or null when it says nothing. */
+function reportedPresence(
+  tray: JsonObject | undefined,
+  presenceBits: unknown,
+  unitId: number,
+  slot: number,
+): boolean | null {
+  // Bit 0 of `state` is set while there is a spool in the slot.
+  const state = typeof tray?.state === "string" ? Number(tray.state) : tray?.state;
+  if (typeof state === "number" && Number.isInteger(state)) return (state & 1) === 1;
+  const bit = hexBit(presenceBits, unitId >= 128 ? 16 + (unitId - 128) + slot : unitId * 4 + slot);
+  if (bit !== null) return bit;
+  if (!tray) return null;
+  const hasDetails = FILAMENT_FIELDS.some((field) => {
+    const value = tray[field];
+    return typeof value === "string" && /[^0\s]/.test(value);
+  });
+  if (hasDetails) return true;
+  // Older firmware reports an emptied slot as nothing but its id.
+  return Object.keys(tray).length === 1 ? false : null;
+}
+
+/** Whether a slot holds a spool, from a merged status or straight from a single report. */
+export function hasSpool(
+  tray: JsonObject,
+  presenceBits: unknown,
+  unitId: number,
+  slot: number,
+): boolean {
+  return (tray as Tray)[HAS_SPOOL] ?? reportedPresence(tray, presenceBits, unitId, slot) ?? false;
+}
+
+function byId(list: unknown): Map<number, JsonObject> {
+  const result = new Map<number, JsonObject>();
+  for (const entry of Array.isArray(list) ? list : []) {
+    const id = isObject(entry) ? idNumber(entry) : null;
+    if (id !== null) result.set(id, entry);
+  }
+  return result;
+}
+
+/**
+ * Settles which AMS units and spools are there after `update` was merged into
+ * `merged`. A removed spool's details are dropped, so they can't come back.
+ */
+export function settleAms(merged: JsonObject, update: JsonObject): JsonObject {
+  const { ams } = merged;
+  const news = update.ams;
+  if (!isObject(ams) || !Array.isArray(ams.ams) || !isObject(news)) return merged;
+
+  const updatedUnits = byId(news.ams);
+  const units = ams.ams.flatMap((unit: unknown) => {
+    const unitId = isObject(unit) ? idNumber(unit) : null;
+    if (!isObject(unit) || unitId === null) return [unit];
+    if (unitExists(news.ams_exist_bits, unitId) === false) return [];
+    if (!Array.isArray(unit.tray)) return [unit];
+    const updatedTrays = byId(updatedUnits.get(unitId)?.tray);
+    const tray = unit.tray.map((entry: unknown) => {
+      const slot = isObject(entry) ? idNumber(entry) : null;
+      if (!isObject(entry) || slot === null) return entry;
+      const reported = reportedPresence(updatedTrays.get(slot), news.tray_exist_bits, unitId, slot);
+      if (reported === null) return entry;
+      return reported ? { ...entry, [HAS_SPOOL]: true } : { id: entry.id, [HAS_SPOOL]: false };
+    });
+    return [{ ...unit, tray }];
+  });
+  return { ...merged, ams: { ...ams, ams: units } };
+}

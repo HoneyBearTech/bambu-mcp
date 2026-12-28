@@ -156,13 +156,8 @@ export async function until(condition: () => boolean, what: string): Promise<voi
   }
 }
 
-/** A port on this computer that nothing listens on. */
-export async function unusedPort(): Promise<number> {
-  const { createServer } = await import("node:net");
-  return new Promise((resolve) => {
-    const probe = createServer().listen(0, "127.0.0.1", () => {
-      const { port } = probe.address() as net.AddressInfo;
-      probe.close(() => resolve(port));
-    });
-  });
-}
+/**
+ * A port on this computer that nothing listens on. The system never hands it
+ * out, so no fake printer of a parallel test run can turn up there.
+ */
+export const UNUSED_PORT = 1;

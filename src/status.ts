@@ -1,5 +1,7 @@
-import { isObject, type JsonObject, saysNoSpool } from "./merge.js";
+import { isObject, type JsonObject } from "./json.js";
+import { MAX_LIST_LENGTH } from "./merge.js";
 import { STAGES } from "./stages.js";
+import { hasSpool, hexBit, hexBits, unitExists } from "./trays.js";
 
 // Turns the printer's raw report into plain fields. Every raw field is treated
 // as optional and untrusted: anything missing or odd becomes null.
@@ -34,18 +36,6 @@ function text(value: unknown): string | null {
     .trim()
     .slice(0, MAX_TEXT_LENGTH);
   return clean || null;
-}
-
-/** Flag fields are hex strings that can be longer than 32 bits. */
-function hexBits(value: unknown): bigint | null {
-  return typeof value === "string" && /^[0-9a-fA-F]{1,32}$/.test(value)
-    ? BigInt(`0x${value}`)
-    : null;
-}
-
-function hexBit(value: unknown, bit: number): boolean | null {
-  const bits = hexBits(value);
-  return bits === null ? null : ((bits >> BigInt(bit)) & 1n) === 1n;
 }
 
 function at(source: unknown, ...path: string[]): unknown {
@@ -286,14 +276,13 @@ function parseUnit(unit: JsonObject, id: number, trayBits: unknown): AmsUnit {
   const modelCode = info === null ? null : Number(info & 0xfn);
   // Bits 8-11: which nozzle this unit feeds; 14 means a switch can send it to either.
   const nozzle = info === null ? null : Number((info >> 8n) & 0xfn);
-  const firstBit = id >= 128 ? 16 + (id - 128) : id * 4;
 
   const slots: AmsSlot[] = [];
   for (const tray of objects(unit.tray)) {
     const slot = whole(tray.id);
     if (slot === null || slot > 3) continue;
     const spool = parseSpool(tray);
-    const present = !saysNoSpool(tray) && (hexBit(trayBits, firstBit + slot) ?? spool !== null);
+    const present = hasSpool(tray, trayBits, id, slot);
     slots.push({ slot: slot + 1, empty: !present, spool: present ? spool : null });
   }
   return {
@@ -313,9 +302,7 @@ export function parseAms(print: JsonObject): AmsStatus {
   for (const unit of objects(at(print, "ams", "ams"))) {
     const id = whole(unit.id);
     if (id === null || id > 253) continue;
-    // Bits 0-3 are AMS units 0-3, bits 4-11 AMS HT units 128-135. A cleared bit is an unplugged unit.
-    const existBit = id >= 128 ? 4 + (id - 128) : id;
-    if (hexBit(at(print, "ams", "ams_exist_bits"), existBit) === false) continue;
+    if (unitExists(at(print, "ams", "ams_exist_bits"), id) === false) continue;
     units.push(parseUnit(unit, id, at(print, "ams", "tray_exist_bits")));
   }
 
@@ -420,4 +407,20 @@ export function parseErrors(print: JsonObject): PrinterFault[] {
     });
   }
   return errors;
+}
+
+export interface ErrorReport {
+  faults: PrinterFault[];
+  /** False until the printer has sent its error list: no faults then means nothing. */
+  listReported: boolean;
+  /** True when the list was cut, so there may be more faults than these. */
+  truncated: boolean;
+}
+
+export function readErrors(print: JsonObject): ErrorReport {
+  return {
+    faults: parseErrors(print),
+    listReported: Array.isArray(print.hms),
+    truncated: Array.isArray(print.hms) && print.hms.length >= MAX_LIST_LENGTH,
+  };
 }
