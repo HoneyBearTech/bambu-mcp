@@ -275,6 +275,18 @@ describe("when the printer goes quiet", () => {
     assert.equal(second.print.gcode_state, "RUNNING");
   });
 
+  it("keeps the AMS and nozzles when a small update looks like the answer", async () => {
+    const printer = await printerWith();
+    const connection = connect(printer, {}, quiet);
+    await connection.getSnapshot();
+    printer.setStatus({ print: { gcode_state: "PAUSE", mc_percent: 50 } });
+    await goStale();
+    const { print } = await connection.getSnapshot();
+    assert.equal(print.gcode_state, "PAUSE");
+    const { ams, device } = fixture("h2d").pushall.print;
+    assert.deepEqual({ ams: print.ams, device: print.device }, { ams, device });
+  });
+
   it("doesn't ask again while reports are fresh", async () => {
     const printer = await printerWith();
     const connection = connect(printer);

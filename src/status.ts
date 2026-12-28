@@ -251,6 +251,8 @@ export interface AmsUnit {
 }
 
 export interface AmsStatus {
+  /** False when the printer sent no AMS data at all, which is not the same as having no AMS. */
+  reported: boolean;
   units: AmsUnit[];
   externalSpools: { id: number; feedsNozzle: Side; empty: boolean; spool: Spool | null }[];
   nozzles: { side: Side; filamentFrom: FilamentSource | null }[];
@@ -332,6 +334,7 @@ export function parseAms(print: JsonObject): AmsStatus {
     });
   }
   return {
+    reported: Array.isArray(at(print, "ams", "ams")),
     units,
     externalSpools,
     nozzles: parseNozzles(print).map(({ side, filamentFrom }) => ({ side, filamentFrom })),

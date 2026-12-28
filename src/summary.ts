@@ -48,6 +48,7 @@ export function summarize({ print, info, complete }: PrinterSnapshot): string {
     `Chamber:        ${temperature(status.chamber)}`,
     `Door:           ${status.door ?? UNKNOWN}`,
     `Tool head:      ${status.toolHead ?? UNKNOWN}`,
+    ...(ams.reported ? [] : ["AMS:            not reported"]),
     ...ams.units.flatMap((unit) => [
       `${unit.name} (${unit.model}), feeds nozzle: ${unit.feedsNozzle ?? UNKNOWN}`,
       ...unit.slots.map((slot) => `  Slot ${slot.slot}: ${spool(slot.spool, slot.empty)}`),

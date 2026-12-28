@@ -11,6 +11,7 @@ All notable changes to bambu-mcp are documented here. The format follows
 - A read-only MCP server for the Bambu Lab H2D, over the local network, with four tools:
   `get_printer_status`, `get_ams_status`, `get_printer_errors` and `get_printer_info`.
 - `get_printer_status` includes the stage of the job, such as bed leveling or changing filament.
+- `get_ams_status` says so plainly when the printer reports no AMS data.
 - Every answer says how old the printer's last report is. After 30 seconds without a report the server asks for
   a new one, and marks its answer as outdated if none comes.
 - Limits on what the printer can send: messages over 1 MB or nested too deeply are ignored, long lists are cut,

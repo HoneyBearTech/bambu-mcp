@@ -46,8 +46,13 @@ const FULL_STATUS_MAX_AGE_MS = 5 * 60_000;
 const VERSION_WAIT_MS = 2_000;
 const CLOSE_TIMEOUT_MS = 1_000;
 
-/** Fields a full status has and a small update practically never has together. */
-const FULL_STATUS_FIELDS = ["gcode_state", "mc_percent", "spd_lvl", "ams", "device"];
+/**
+ * What makes a report count as the full status. Nothing more is required: a
+ * printer without an AMS, or other firmware, may leave whole blocks out.
+ */
+const FULL_STATUS_FIELDS = ["gcode_state", "mc_percent"];
+/** Blocks a full status may leave out, but that must not be lost once reported. */
+const OPTIONAL_BLOCKS = ["ams", "device"];
 
 const UNREACHABLE =
   "The printer can't be reached. Check that it is switched on, on the same network as this " +
@@ -385,8 +390,11 @@ export class PrinterConnection {
     if (!isObject(print)) return;
     if (print.command !== undefined && print.command !== "push_status") return;
     if (this.#awaitingFullStatus && FULL_STATUS_FIELDS.every((field) => field in print)) {
-      // A fresh start, so units that were unplugged since don't linger.
-      this.#print = mergeReport({}, print);
+      // A fresh start, so units that were unplugged since don't linger. But a small
+      // update can look like a full status: merge it if it would lose a whole block.
+      const known = this.#print ?? {};
+      const losesBlock = OPTIONAL_BLOCKS.some((block) => block in known && !(block in print));
+      this.#print = mergeReport(losesBlock ? known : {}, print);
       this.#awaitingFullStatus = false;
       this.#complete = true;
     } else {

@@ -12,6 +12,9 @@ export type GetConnection = () => PrinterConnection;
 /** The most error entries in one answer. */
 const MAX_ERRORS = 20;
 
+const NO_AMS_DATA =
+  "The printer reported no AMS data. It may have no AMS connected, or its firmware may not report it.";
+
 const PARTIAL_NOTE =
   "The printer didn't send its full status in time, so some fields may be missing. Try again shortly.";
 
@@ -88,7 +91,10 @@ export function registerTools(server: McpServer, getConnection: GetConnection): 
     "The filament units (AMS, AMS 2 Pro, AMS HT) and external spools of the Bambu Lab H2D: type, " +
       "color, amount left, humidity as the printer reports it (level 1 = wet to 5 = dry), and which " +
       "nozzle each one feeds. Read-only.",
-    ({ print }) => parseAms(print),
+    ({ print }) => {
+      const { reported, ...ams } = parseAms(print);
+      return { ...(reported ? {} : { message: NO_AMS_DATA }), ...ams };
+    },
   );
 
   register(
