@@ -9,8 +9,8 @@ not in a public issue.
 Say what you found, how to reproduce it, which version or commit you used, and what an attacker gains.
 **Never include your real access code, serial number or network addresses**; replace them with made-up ones.
 
-This is a personal project maintained by one person, so there are no guaranteed response times. Please keep
-the details private until a fix is published.
+The target for a first response is 14 days. This is a personal project maintained by one person, so the time
+a fix takes depends on the problem. Please keep the details private until a fix is published.
 
 ## Supported versions
 

@@ -15,10 +15,10 @@ The server has four tools:
 
 | Tool | What it tells you |
 | --- | --- |
-| `get_printer_status` | The job, progress, layer, time left and speed; both nozzles, bed and chamber temperatures; the door; the mounted tool head (print head, laser or cutter) |
+| `get_printer_status` | The job, its stage (such as bed leveling), progress, layer, time left and speed; both nozzles, bed and chamber temperatures; the door; the mounted tool head (print head, laser or cutter) |
 | `get_ams_status` | Every AMS unit and external spool: filament type, color, amount left, humidity, and which nozzle it feeds |
 | `get_printer_errors` | Active error codes, each with a link to look it up on Bambu Lab's support site |
-| `get_printer_info` | Model, firmware, whether the connection works, and whether Developer Mode is on |
+| `get_printer_info` | Model, firmware, whether the connection works and when the printer last reported, and whether Developer Mode is on |
 
 For example: "How long until my print is done?" or "Which AMS slots are nearly empty?"
 
@@ -80,8 +80,18 @@ Add this to your chat app's MCP server settings, with the full path to the folde
 }
 ```
 
-If you filled in `.env` in step 3, you can leave out the `env` part. Values in the app's settings win over
-`.env`. If the app can't find `node`, use its full path. Restart the app afterwards.
+If you filled in `.env` in step 3, you can leave out the `env` part. Values in the app's settings always win
+over `.env`. If the app can't find `node`, use its full path. Restart the app afterwards.
+
+## How current the answers are
+
+The printer reports by itself every few seconds, and the server keeps the latest values. Every answer says how
+old they are (`lastReportSecondsAgo`). When the last report is more than 30 seconds old, the server first asks
+the printer for a new one. If the printer is still connected but doesn't answer in time, you get the last known
+values with a notice at the top (`outdated`) that says how old they are, and `get_printer_info` shows the
+connection as not healthy.
+
+`get_printer_errors` lists at most 20 errors and says how many it left out.
 
 ## Keep the access code private
 

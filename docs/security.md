@@ -13,6 +13,12 @@
   version". There is no tool and no code to change anything.
 - **Local only.** It opens no port on your computer, and connects to nothing but the printer. The support links
   it gives are only text: it doesn't open them.
+- **Your chat app's settings win.** `.env` only fills in settings the app didn't give, and only the `BAMBU_`
+  ones. Nothing in the environment can turn that around, so an old `.env` can't switch the certificate check
+  off when the app says it stays on.
+- **Bad messages don't stop the server.** Messages over 1 MB, nested more than 32 levels deep or not valid JSON
+  are ignored and logged without their content. Lists are cut at 256 entries. If more than 2 MB arrives without
+  completing a message, the server hangs up.
 - **Connection slots.** The server connects on first use, disconnects properly when the chat app closes, and
   doesn't retry in the background.
 
