@@ -1,0 +1,42 @@
+# Decisions log
+
+Newest first.
+
+## 2026-12-28 - bambu-h2d-mcp (first version)
+
+- **Read-only first.** Control (pause, stop, start, heat) needs the printer's LAN Only Mode and Developer Mode,
+  which turn off the Bambu Handy app and cloud printing. That trade is the owner's call, so control is a later,
+  separately approved phase. Rejected: shipping control now behind a confirm flag the calling app can set itself.
+- **LAN only, no cloud login.** The cloud API is unofficial, needs account sign-in with 2FA, and Bambu says
+  impersonating its clients isn't allowed. Rejected.
+- **Own small client on the MIT `mqtt` package, not a printer library.** The most complete permissive TypeScript
+  printer library switches off certificate checking, so anyone on the network could pose as the printer and capture
+  the access code. We verify the printer against Bambu's CA and require the certificate name to equal the serial,
+  before any credential is sent. A clearly named setting can skip this, off by default, and every answer warns
+  when it is on. Rejected: that library (TLS off, single maintainer, young major version); vendoring a Home
+  Assistant component (Python, hand-tracked upstream).
+- **Licences.** Nothing copied from GPL, AGPL or GFDL projects. Bambu CA certificates, sample status data and stage
+  names come from MIT projects, credited in `THIRD_PARTY_NOTICES.md` and `test/fixtures/README.md`; identifiers in
+  the samples are replaced with fakes.
+- **Settings loading.** `.env` is parsed directly and only `BAMBU_*` names are taken from it; the chat app's
+  settings always win. The loader's own `DOTENV_*` switches could otherwise let a stale file switch off the
+  certificate check or write to the protocol channel.
+- **Status cache.** Every report is merged, never replaced wholesale; the error list is reported only once the
+  printer has actually sent one; answers carry their age and are marked outdated after 30 seconds without a real
+  report. Messages over 1 MB, nesting deeper than 32 levels, and oversized lists are ignored or cut, so a bad
+  message can't stop the server.
+- **No CI or CODEOWNERS yet.** The team's rules don't allow it to add `.github/workflows` or `CODEOWNERS`. The
+  team ran the same checks locally. Suggested set: tests, typecheck, lint, dependency audit, CodeQL, OpenSSF
+  Scorecard, dependency review, DCO and secret scanning.
+
+### Review findings rejected or left open
+- None rejected. Two fix rounds fixed every finding raised in the first two reviews.
+- Left open after the last review (not yet fixed; listed in the roadmap): the 512-field cap can drop fields an
+  alert or the nozzle list needs; the 2 MB cap keeps unused data (such as camera settings) and can then refuse a
+  useful update; an update made only of empty nested blocks still counts as fresh; an AMS unit counts as reported
+  when only some of its occupied slots are; exactly 256 alerts trigger a wrong "list cut" note; and one test
+  (`doesn't repeat a request within the interval`) fails about 1 run in 20 under heavy load because a timer can fire
+  a millisecond early. The first three need a printer that sends malformed, oversized or odd data; the partial AMS case can happen briefly
+  in normal use; the 256 case is a counting mistake. None of them can change the printer.
+- Left for the real printer: the H2D's certificate chain, door and nozzle-feed bit meanings, cutter tool code,
+  the Developer Mode bit on newer firmware, and the printer menu names in the README.
