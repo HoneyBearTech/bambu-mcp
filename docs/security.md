@@ -17,8 +17,9 @@
   ones. Nothing in the environment can turn that around, so an old `.env` can't switch the certificate check
   off when the app says it stays on.
 - **Bad messages don't stop the server.** Messages over 1 MB, nested more than 32 levels deep or not valid JSON
-  are ignored and logged without their content. Lists are cut at 256 entries. If more than 2 MB arrives without
-  completing a message, the server hangs up.
+  are ignored and logged without their content. Lists are cut at 256 entries and objects at 512 fields, and
+  the server keeps at most 2 MB of status. What it leaves out is counted in the log. If more than 2 MB arrives
+  without completing a message, the server hangs up.
 - **Connection slots.** The server connects on first use, disconnects properly when the chat app closes, and
   doesn't retry in the background.
 

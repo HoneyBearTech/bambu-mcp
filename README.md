@@ -91,6 +91,10 @@ the printer for a new one. If the printer is still connected but doesn't answer 
 values with a notice at the top (`outdated`) that says how old they are, and `get_printer_info` shows the
 connection as not healthy.
 
+Right after connecting, the printer may not have reported everything yet. An answer then lists what is still
+missing (`notReportedYet`). Until the printer has sent its error list, the tools say so instead of reporting
+that there are no errors.
+
 `get_printer_errors` lists at most 20 errors and says how many it left out.
 
 ## Keep the access code private
