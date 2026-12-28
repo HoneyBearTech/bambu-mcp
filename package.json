@@ -1,0 +1,44 @@
+{
+  "name": "bambu-mcp",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A read-only MCP server for the Bambu Lab H2D 3D printer, over your local network",
+  "scripts": {
+    "start": "tsx src/index.ts",
+    "check-printer": "tsx src/checkPrinter.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "node --import tsx --test \"test/**/*.test.ts\"",
+    "test:coverage": "node --import tsx --test --experimental-test-coverage --test-coverage-exclude=\"test/**\" --test-coverage-lines=80 \"test/**/*.test.ts\"",
+    "lint": "biome lint .",
+    "format": "biome format --write .",
+    "check": "biome check . --error-on-warnings"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/HoneyBearTech/bambu-mcp.git"
+  },
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=24.2"
+  },
+  "bugs": {
+    "url": "https://github.com/HoneyBearTech/bambu-mcp/issues"
+  },
+  "homepage": "https://github.com/HoneyBearTech/bambu-mcp#readme",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "dotenv": "^18.0.10",
+    "mqtt": "^5.18.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.5.15",
+    "@peculiar/x509": "^3.1.1",
+    "@types/node": "^24.19.5",
+    "aedes": "^2.2.1",
+    "reflect-metadata": "^0.2.2",
+    "tsx": "^4.23.16",
+    "typescript": "^7.1.2"
+  }
+}

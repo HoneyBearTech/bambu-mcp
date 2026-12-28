@@ -1,0 +1,22 @@
+# Dependencies
+node_modules/
+
+# Test output
+coverage/
+
+# Environment files and secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Logs
+*.log
+
+# Editor and OS files
+.vscode/
+.DS_Store
+.obsidian-docs/
