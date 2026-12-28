@@ -69,15 +69,16 @@ describe("settings", () => {
 });
 
 describe("the .env file", () => {
-  it("is read from the project folder, without printing anything", () => {
+  /** Loads a real .env through a throwaway copy of env.ts, and shows the resulting settings. */
+  const load = (envFile: string, given: NodeJS.ProcessEnv, show: string[]) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bambu-mcp-test-env-"));
     try {
       fs.mkdirSync(path.join(dir, "src"));
       fs.copyFileSync(path.join(repo, "src", "env.ts"), path.join(dir, "src", "env.ts"));
       fs.writeFileSync(path.join(dir, "package.json"), '{"type":"module"}');
-      fs.writeFileSync(path.join(dir, ".env"), "BAMBU_HOST=from-file\nBAMBU_SERIAL=from-file\n");
+      fs.writeFileSync(path.join(dir, ".env"), envFile);
       fs.symlinkSync(path.join(repo, "node_modules"), path.join(dir, "node_modules"));
-      const env: NodeJS.ProcessEnv = { ...process.env, BAMBU_SERIAL: "from-app" };
+      const env: NodeJS.ProcessEnv = { ...process.env, ...given };
       delete env.BAMBU_MCP_SKIP_DOTENV; // this copy must really load its own .env
       const result = spawnSync(
         process.execPath,
@@ -86,16 +87,39 @@ describe("the .env file", () => {
           "tsx",
           "--input-type=module",
           "-e",
-          `await import(${JSON.stringify(path.join(dir, "src", "env.ts"))}); process.stdout.write([process.env.BAMBU_HOST, process.env.BAMBU_SERIAL].join())`,
+          `await import(${JSON.stringify(path.join(dir, "src", "env.ts"))}); process.stdout.write(${JSON.stringify(show)}.map((name) => process.env[name]).join())`,
         ],
         // Started from elsewhere, as a chat app does.
         { cwd: repo, env, encoding: "utf8" },
       );
       assert.equal(result.status, 0, result.stderr);
-      assert.equal(result.stdout, "from-file,from-app");
       assert.equal(result.stderr, "");
+      return result.stdout;
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  };
+
+  it("is read from the project folder, without printing anything", () => {
+    const file = "BAMBU_HOST=from-file\nBAMBU_SERIAL=from-file\nOTHER_SETTING=from-file\n";
+    const shown = ["BAMBU_HOST", "BAMBU_SERIAL", "OTHER_SETTING"];
+    // Only this server's own settings are taken from the file.
+    assert.equal(load(file, { BAMBU_SERIAL: "from-app" }, shown), "from-file,from-app,");
   });
+
+  for (const prefix of ["DOTENV_", "DOTENV_CONFIG_"]) {
+    it(`never beats the chat app's settings or prints, whatever ${prefix}* says`, () => {
+      const switches = {
+        [`${prefix}OVERRIDE`]: "true",
+        [`${prefix}DEBUG`]: "true",
+        [`${prefix}QUIET`]: "false",
+        [`${prefix}PATH`]: "/nonexistent/.env",
+      };
+      const name = "BAMBU_INSECURE_SKIP_TLS_VERIFY";
+      const shown = [name, "BAMBU_HOST"];
+      const file = `${name}=true\nBAMBU_HOST=from-file\n`;
+      assert.equal(load(file, { ...switches, [name]: "false" }, shown), "false,from-file");
+      assert.equal(load(file, { ...switches, [name]: "" }, shown), ",from-file");
+    });
+  }
 });
