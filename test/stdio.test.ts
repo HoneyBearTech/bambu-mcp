@@ -101,7 +101,9 @@ describe("the server, started as a chat app does", () => {
     assert.equal(info.model, "Bambu Lab H2D");
     assert.equal(info.firmware, "01.01.01.00");
     assert.equal(info.developerMode, false);
+    assert.equal(info.connection.healthy, true);
     assert.equal(info.connection.connected, true);
+    assert.ok(info.connection.lastReportSecondsAgo < 30);
     assert.equal(info.connection.certificateCheck, "on");
 
     assert.equal(printer.connectionsSeen, 1);
@@ -117,9 +119,54 @@ describe("the server, started as a chat app does", () => {
       assert.match(read(result).error, /can't be reached/);
     }
     const { connection } = read(await server.callTool("get_printer_info"));
+    assert.equal(connection.healthy, false);
     assert.equal(connection.connected, false);
     assert.match(connection.problem, /can't be reached/);
     assertCleanOutput(server);
+  });
+
+  it("says so in every answer when the printer stays connected but stops reporting", async () => {
+    const printer = await printerWith();
+    const server = startServer(
+      SERVER,
+      printerSettings(printer, { BAMBU_TIMEOUT_SECONDS: "1", BAMBU_TEST_FRESHNESS_MS: "1000" }),
+    );
+    await server.initialize();
+    const fresh = read(await server.callTool("get_printer_status"));
+    assert.equal(fresh.outdated, undefined);
+    printer.setStatus(null);
+    await new Promise((resolve) => setTimeout(resolve, 1_100));
+    for (const name of ["get_printer_status", "get_ams_status", "get_printer_errors"]) {
+      const answer = read(await server.callTool(name));
+      assert.equal(Object.keys(answer)[0], "outdated", "the notice comes first");
+      assert.match(answer.outdated, /stopped reporting.*last known values, from \d+ seconds ago/);
+      assert.equal(answer.lastReport, fresh.lastReport);
+      assert.ok(answer.lastReportSecondsAgo >= 2);
+    }
+    const { connection } = read(await server.callTool("get_printer_info"));
+    assert.equal(connection.healthy, false);
+    assert.equal(connection.connected, true);
+    assert.match(connection.problem, /stopped reporting/);
+    assert.ok(connection.lastReportSecondsAgo >= 2);
+    assertCleanOutput(server);
+  });
+
+  it("lists at most 20 errors, and says how many it left out", async () => {
+    const alerts = (count: number) =>
+      Array.from({ length: count }, (_, index) => ({ attr: 0x03000100, code: 0x10001 + index }));
+    for (const [count, leftOut] of [
+      [20, undefined],
+      [25, "5 more errors are not listed here."],
+      [5_000, "At least 236 more errors are not listed here."],
+    ] as const) {
+      const status = fixture("h2d").pushall;
+      status.print.hms = alerts(count);
+      const server = startServer(SERVER, printerSettings(await printerWith(status)));
+      await server.initialize();
+      const answer = read(await server.callTool("get_printer_errors"));
+      assert.equal(answer.errors.length, 20);
+      assert.equal(answer.leftOut, leftOut);
+    }
   });
 
   it("never shows the access code when the printer refuses it", async () => {
@@ -153,9 +200,16 @@ describe("the server, started as a chat app does", () => {
     const info = read(await server.callTool("get_printer_info"));
     assert.equal(info.connection.certificateCheck, "switched off");
     await printer.close();
-    const failed = await server.callTool("get_printer_status");
-    assert.equal(failed.isError, true);
-    assert.match(read(failed).warning, /switched off/, "failures carry the warning too");
+    // The server may need a moment to notice, and answers from memory until then.
+    let result = await server.callTool("get_printer_status");
+    const deadline = Date.now() + 20_000;
+    while (!result.isError && Date.now() < deadline) {
+      assert.match(read(result).warning, /switched off/);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      result = await server.callTool("get_printer_status");
+    }
+    assert.equal(result.isError, true, "the server never noticed that the printer is gone");
+    assert.match(read(result).warning, /switched off/, "failures carry the warning too");
     assertCleanOutput(server);
   });
 
@@ -179,6 +233,21 @@ describe("the server, started as a chat app does", () => {
 });
 
 describe("the source code", () => {
+  it("needs no development packages to run", () => {
+    const { dependencies } = JSON.parse(fs.readFileSync(path.join(repo, "package.json"), "utf8"));
+    const used = new Set(["tsx"]); // npm start and the documented setup run the sources with it
+    for (const name of fs.readdirSync(path.join(repo, "src"))) {
+      const source = fs.readFileSync(path.join(repo, "src", name), "utf8");
+      for (const [, specifier] of source.matchAll(/from "((?:@[^/"]+\/)?[^./"][^/"]*)/g)) {
+        if (!specifier!.startsWith("node:")) used.add(specifier!);
+      }
+    }
+    assert.deepEqual(
+      [...used].filter((name) => !dependencies[name]),
+      [],
+    );
+  });
+
   it("never writes to stdout from the server's code", () => {
     // checkPrinter.ts is a command of its own, for a person to read.
     const files = fs

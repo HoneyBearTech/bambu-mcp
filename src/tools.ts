@@ -3,10 +3,14 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { ConfigError, isTlsVerifySkipped, TLS_SKIP_WARNING } from "./config.js";
 import { type PrinterConnection, PrinterError, type PrinterSnapshot } from "./connection.js";
 import { errorMessage, log, redact } from "./log.js";
+import { MAX_LIST_LENGTH } from "./merge.js";
 import { parseAms, parseErrors, parseInfo, parseStatus } from "./status.js";
 
 /** Gives the one connection, or throws a ConfigError when settings are missing. */
 export type GetConnection = () => PrinterConnection;
+
+/** The most error entries in one answer. */
+const MAX_ERRORS = 20;
 
 const PARTIAL_NOTE =
   "The printer didn't send its full status in time, so some fields may be missing. Try again shortly.";
@@ -28,9 +32,22 @@ function answer(body: object, isError = false): CallToolResult {
 
 function freshness(snapshot: PrinterSnapshot): object {
   return {
-    lastUpdate: snapshot.updatedAt.toISOString(),
+    lastReport: snapshot.updatedAt.toISOString(),
+    lastReportSecondsAgo: secondsAgo(snapshot),
     ...(snapshot.complete ? {} : { note: PARTIAL_NOTE }),
   };
+}
+
+function secondsAgo({ updatedAt }: PrinterSnapshot): number {
+  return Math.max(0, Math.round((Date.now() - updatedAt.getTime()) / 1000));
+}
+
+/** Old values are still useful, but must never pass for what the printer is doing now. */
+function staleness(snapshot: PrinterSnapshot): string {
+  return (
+    `The printer is connected but has stopped reporting. These are its last known values, from ` +
+    `${secondsAgo(snapshot)} seconds ago, not what it is doing now.`
+  );
 }
 
 export function registerTools(server: McpServer, getConnection: GetConnection): void {
@@ -45,7 +62,11 @@ export function registerTools(server: McpServer, getConnection: GetConnection): 
     server.registerTool(name, { title, description, annotations: readOnly }, async () => {
       try {
         const snapshot = await getConnection().getSnapshot();
-        return answer({ ...read(snapshot), ...freshness(snapshot) });
+        return answer({
+          ...(snapshot.stale ? { outdated: staleness(snapshot) } : {}),
+          ...read(snapshot),
+          ...freshness(snapshot),
+        });
       } catch (error) {
         return answer({ error: describeProblem(error) }, true);
       }
@@ -55,7 +76,7 @@ export function registerTools(server: McpServer, getConnection: GetConnection): 
   register(
     "get_printer_status",
     "Printer status",
-    "What the Bambu Lab H2D is doing right now: job, progress, layer, minutes left, speed, the " +
+    "What the Bambu Lab H2D is doing right now: job, stage, progress, layer, minutes left, speed, the " +
       "temperatures of both nozzles, the bed and the chamber (in °C, current and target; target 0 " +
       "means off), the door and the mounted tool head. Null means the printer didn't report it. Read-only.",
     ({ print }) => ({ ...parseStatus(print), activeErrors: parseErrors(print).length }),
@@ -75,7 +96,18 @@ export function registerTools(server: McpServer, getConnection: GetConnection): 
     "Printer errors",
     "The Bambu Lab H2D's active error codes, each with a link to look it up on Bambu Lab's support " +
       "site. An empty list means no active errors. Read-only.",
-    ({ print }) => ({ errors: parseErrors(print) }),
+    ({ print }) => {
+      const errors = parseErrors(print);
+      const left = errors.length - MAX_ERRORS;
+      return {
+        errors: errors.slice(0, MAX_ERRORS),
+        ...(left > 0
+          ? {
+              leftOut: `${errors.length >= MAX_LIST_LENGTH ? "At least " : ""}${left} more errors are not listed here.`,
+            }
+          : {}),
+      };
+    },
   );
 
   server.registerTool(
@@ -94,14 +126,25 @@ export function registerTools(server: McpServer, getConnection: GetConnection): 
         const snapshot = await getConnection().getSnapshot({ waitForInfo: true });
         return answer({
           ...parseInfo(snapshot.print, snapshot.info),
-          connection: { connected: true, certificateCheck, ...freshness(snapshot) },
+          connection: {
+            healthy: !snapshot.stale,
+            connected: true,
+            certificateCheck,
+            ...(snapshot.stale ? { problem: staleness(snapshot) } : {}),
+            ...freshness(snapshot),
+          },
         });
       } catch (error) {
         return answer({
           model: null,
           firmware: null,
           developerMode: null,
-          connection: { connected: false, certificateCheck, problem: describeProblem(error) },
+          connection: {
+            healthy: false,
+            connected: false,
+            certificateCheck,
+            problem: describeProblem(error),
+          },
         });
       }
     },
