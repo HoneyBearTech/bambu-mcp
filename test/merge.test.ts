@@ -1,7 +1,7 @@
 import "./setup.js";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { mergeReport } from "../src/merge.js";
+import { MAX_DEPTH, MAX_LIST_LENGTH, mergeReport } from "../src/merge.js";
 import { parseAms, parseErrors, parseStatus } from "../src/status.js";
 import { fixture } from "./support/fakePrinter.js";
 
@@ -58,6 +58,53 @@ describe("merging updates", () => {
     const tray = (after as any).ams.ams[0].tray;
     assert.deepEqual(tray[1], { id: "1" });
     assert.equal(tray.length, 4);
+  });
+
+  it("forgets a removed spool, so its details can't come back", () => {
+    const slot = (report: any) => parseAms(report).units[0]!.slots[1]!;
+    assert.equal(slot(full()).spool!.type, "PLA");
+    // What an H2D sends for an empty slot: see h2d-external-spool.json.
+    for (const state of [10, 0, "10"]) {
+      const update = { ams: { ams: [{ id: "0", tray: [{ id: "1", state }] }] } };
+      const removed = mergeReport(full(), update);
+      assert.deepEqual(slot(removed), { slot: 2, empty: true, spool: null });
+      const reinserted = mergeReport(removed, {
+        ams: { ams: [{ id: "0", tray: [{ id: "1", state: 11 }] }] },
+      });
+      assert.deepEqual(slot(reinserted), { slot: 2, empty: false, spool: null });
+    }
+  });
+
+  it("keeps the spool when only its state changes and it is still there", () => {
+    const update = { ams: { ams: [{ id: "0", tray: [{ id: "1", state: 3 }] }] } };
+    assert.equal(parseAms(mergeReport(full(), update)).units[0]!.slots[1]!.spool!.type, "PLA");
+  });
+
+  it("refuses reports nested too deeply, wherever the nesting is", () => {
+    const nest = (levels: number, wrap: (inner: unknown) => unknown) => {
+      let value: unknown = 1;
+      for (let level = 0; level < levels; level++) value = wrap(value);
+      return value;
+    };
+    for (const wrap of [
+      (inner: unknown) => [inner],
+      (inner: unknown) => ({ a: inner }),
+      (inner: unknown) => [{ id: 1, tray: inner }],
+    ]) {
+      assert.throws(() => mergeReport({}, { x: nest(100_000, wrap) }), /nested too deeply/);
+    }
+    const units = nest(100_000, (inner) => [{ id: 1, tray: inner }]);
+    assert.throws(() => mergeReport({}, { ams: { ams: units } }), /nested too deeply/);
+    assert.doesNotThrow(() => mergeReport({}, { x: nest(MAX_DEPTH - 1, (inner) => [inner]) }));
+  });
+
+  it("limits how long lists can get, over any number of updates", () => {
+    const units = (from: number) =>
+      Array.from({ length: 5_000 }, (_, index) => ({ id: from + index }));
+    let report = mergeReport({}, { hms: units(0), ams: { ams: units(0) } }) as any;
+    report = mergeReport(report, { ams: { ams: units(5_000) } });
+    assert.equal(report.hms.length, MAX_LIST_LENGTH);
+    assert.equal(report.ams.ams.length, MAX_LIST_LENGTH);
   });
 
   it("adds new units, and drops unplugged ones", () => {
