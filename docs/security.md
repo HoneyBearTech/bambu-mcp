@@ -1,0 +1,41 @@
+# What is protected, and what isn't
+
+## Protected
+
+- **The connection is encrypted, and only goes to your printer.** Before the access code is sent, the device
+  must show a certificate that is signed by one of Bambu Lab's own printer certificate authorities (bundled
+  in `src/bambuCa.ts`) and that names exactly your `BAMBU_SERIAL`. The usual check compares the
+  certificate with the network address, but Bambu's certificates name the serial number instead. If anything
+  doesn't match, the server refuses to connect.
+- **The access code isn't shown.** It is removed from every answer, log line and error message, and the
+  messaging library's debug log, which would include it, is kept switched off.
+- **Read-only.** The server sends the printer exactly two requests: "send your full status" and "send your
+  version". There is no tool and no code to change anything.
+- **Local only.** It opens no port on your computer, and connects to nothing but the printer. The support links
+  it gives are only text: it doesn't open them.
+- **Connection slots.** The server connects on first use, disconnects properly when the chat app closes, and
+  doesn't retry in the background.
+
+## Not protected
+
+- **The settings files.** The access code is in plain text in `.env` or the chat app's settings file. Anyone who
+  can read your files can read it.
+- **What the chat app does with the answers.** Job names, filament details and printer status go to the app,
+  and to whatever service it uses. The server doesn't add the serial number, network address or access code
+  to its answers.
+- **Text from the printer.** Job and filament names are written by whoever made the file. Control characters
+  are removed and long names are cut, but the words themselves reach the chat app.
+- **Other people on your network.** Anyone with the access code can connect to the printer without this server.
+- **The printer itself**, its firmware, and Bambu's cloud.
+
+## Switching the certificate check off
+
+`BAMBU_INSECURE_SKIP_TLS_VERIFY=true` makes the server accept any device at the configured address. The
+connection is still encrypted, but another device on your network could pretend to be the printer and capture
+your access code. While it is on, every tool answer and the connection check carry a warning. Use it only to
+find out what is wrong, on a network you trust, and refresh the access code afterwards.
+
+## TLS version
+
+The connection uses TLS 1.2. Some Bambu printer firmware is known to never answer a TLS 1.3 greeting, which
+would look like a printer that is switched off.
