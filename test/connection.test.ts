@@ -172,7 +172,7 @@ describe("when the printer doesn't answer", () => {
     const connection = connect(printer, { timeoutMs: 700 });
     await failure(connection);
     printer.dropClients();
-    await until(() => printer.clientCount() === 0, "the old connection is gone");
+    await until(() => !connection.connected, "the old connection is gone");
     printer.setStatus(fixture("h2d").pushall);
     assert.equal((await connection.getSnapshot()).complete, true);
   });
@@ -240,6 +240,118 @@ describe("keeping the status up to date", () => {
   });
 });
 
+describe("when the printer goes quiet", () => {
+  const quiet = { freshnessMs: 200 };
+  const pushalls = (printer: FakePrinter) =>
+    printer.requests.filter(({ body }) => body.pushing?.command === "pushall").length;
+  const goStale = () => new Promise((resolve) => setTimeout(resolve, 300));
+
+  it("asks again before answering, and gives the new status", async () => {
+    const printer = await printerWith();
+    const connection = connect(printer, {}, quiet);
+    const first = await connection.getSnapshot();
+    const next = fixture("h2d").pushall;
+    next.print.mc_percent = 77;
+    printer.setStatus(next);
+    await goStale();
+    const second = await connection.getSnapshot();
+    assert.equal(pushalls(printer), 2);
+    assert.equal(second.print.mc_percent, 77);
+    assert.ok(second.updatedAt > first.updatedAt);
+    assert.equal(printer.connectionsSeen, 1);
+  });
+
+  it("marks the last known status as stale when no answer comes in time", async () => {
+    const printer = await printerWith();
+    const connection = connect(printer, { timeoutMs: 700 }, quiet);
+    const first = await connection.getSnapshot();
+    printer.setStatus(null);
+    await goStale();
+    const started = Date.now();
+    const second = await connection.getSnapshot();
+    assert.ok(Date.now() - started < 3_000);
+    assert.equal(second.stale, true);
+    assert.deepEqual(second.updatedAt, first.updatedAt);
+    assert.equal(second.print.gcode_state, "RUNNING");
+  });
+
+  it("doesn't ask again while reports are fresh", async () => {
+    const printer = await printerWith();
+    const connection = connect(printer);
+    assert.equal((await connection.getSnapshot()).stale, false);
+    assert.equal((await connection.getSnapshot()).stale, false);
+    assert.equal(pushalls(printer), 1);
+  });
+
+  it("asks again on the next call when the first request went unanswered", async () => {
+    const printer = await printerWith({ ignoreRequests: 1 });
+    const connection = connect(printer, { timeoutMs: 1_500 });
+    assert.match(await failure(connection), /sent no status in time/);
+    assert.equal(connection.connected, true);
+    assert.equal((await connection.getSnapshot()).complete, true);
+    assert.equal(pushalls(printer), 2);
+    assert.equal(printer.connectionsSeen, 1, "on the same connection");
+  });
+
+  it("fails normally when the printer hangs up while the firmware version is awaited", async () => {
+    const printer = await printerWith({ version: null });
+    const connection = connect(printer);
+    const result = connection.getSnapshot({ waitForInfo: true }).then(
+      () => assert.fail("expected an error"),
+      (error) => error,
+    );
+    // The status has arrived once a plain call answers; the first call is now waiting for the version.
+    await connection.getSnapshot();
+    printer.dropClients();
+    const error = await result;
+    assert.ok(error instanceof PrinterError, `unexpected error: ${error}`);
+    assert.match(error.message, /closed the connection/);
+  });
+});
+
+describe("messages that can't be real", () => {
+  const stillWorks = async (printer: FakePrinter, connection: PrinterConnection) => {
+    await printer.sendReport({ print: { mc_percent: 44 } });
+    const deadline = Date.now() + 10_000;
+    while ((await connection.getSnapshot()).print.mc_percent !== 44) {
+      assert.ok(Date.now() < deadline, "the good update never arrived");
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.equal(printer.connectionsSeen, 1);
+  };
+
+  it("ignores a report nested 100,000 levels deep", async () => {
+    const printer = await printerWith();
+    const connection = connect(printer);
+    await connection.getSnapshot();
+    const levels = 100_000;
+    await printer.sendReport(
+      `{"print":{"mc_percent":1,"x":${"[".repeat(levels)}${"]".repeat(levels)}}}`,
+    );
+    await printer.sendReport(`{"print":{"x":${'{"a":'.repeat(levels)}1${"}".repeat(levels)}}}`);
+    await stillWorks(printer, connection);
+  });
+
+  it("ignores a message over 1 MB", async () => {
+    const printer = await printerWith();
+    const connection = connect(printer);
+    await connection.getSnapshot();
+    await printer.sendReport({ print: { gcode_state: "FAILED", x: "x".repeat(1024 * 1024) } });
+    await stillWorks(printer, connection);
+    assert.equal((await connection.getSnapshot()).print.gcode_state, "RUNNING");
+  });
+
+  it("hangs up on a message far over the limit, and recovers", async () => {
+    const printer = await printerWith();
+    const connection = connect(printer);
+    await connection.getSnapshot();
+    await printer.sendReport("x".repeat(8 * 1024 * 1024));
+    await until(() => !connection.connected, "it hung up");
+    assert.equal((await connection.getSnapshot()).complete, true);
+    assert.equal(printer.connectionsSeen, 2);
+  });
+});
+
 describe("being a polite client", () => {
   it("shares one connection between calls", async () => {
     const printer = await printerWith();
@@ -255,11 +367,11 @@ describe("being a polite client", () => {
     assert.deepEqual(printer.requests, [
       {
         topic: `device/${SERIAL}/request`,
-        body: { pushing: { sequence_id: "0", command: "pushall" } },
+        body: { info: { sequence_id: "0", command: "get_version" } },
       },
       {
         topic: `device/${SERIAL}/request`,
-        body: { info: { sequence_id: "0", command: "get_version" } },
+        body: { pushing: { sequence_id: "0", command: "pushall" } },
       },
     ]);
   });
@@ -269,6 +381,7 @@ describe("being a polite client", () => {
     const connection = connect(printer);
     await connection.getSnapshot();
     printer.dropClients();
+    await until(() => !connection.connected, "the drop is noticed");
     await new Promise((resolve) => setTimeout(resolve, 500));
     assert.equal(printer.connectionsSeen, 1, "no reconnecting in the background");
     assert.equal((await connection.getSnapshot()).complete, true);

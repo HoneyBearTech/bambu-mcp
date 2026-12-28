@@ -16,6 +16,8 @@ export interface ConnectionOptions {
   port?: number;
   /** The certificate authorities to trust. Only the tests replace Bambu's own. */
   ca?: readonly string[];
+  /** How old the last report may be. Only the tests shorten it. */
+  freshnessMs?: number;
 }
 
 export interface PrinterSnapshot {
@@ -25,11 +27,20 @@ export interface PrinterSnapshot {
   info: JsonObject | undefined;
   /** False when the printer sent only updates, never the full status we asked for. */
   complete: boolean;
+  /** When the printer last reported anything. */
   updatedAt: Date;
+  /** True when that is too long ago and the printer didn't answer a new request either. */
+  stale: boolean;
 }
 
 const MQTT_TLS_PORT = 8883;
 const KEEPALIVE_SECONDS = 20;
+/** The printer reports every few seconds. After this long without a report, ask before answering. */
+const FRESHNESS_MS = 30_000;
+/** Real reports are far smaller. Anything larger is ignored. */
+const MAX_MESSAGE_BYTES = 1024 * 1024;
+/** Hang up when this much arrives without completing a message, instead of storing it. */
+const MAX_UNFINISHED_BYTES = 2 * MAX_MESSAGE_BYTES;
 /** Ask for the full status again when the last one is older than this, to catch anything updates left out. */
 const FULL_STATUS_MAX_AGE_MS = 5 * 60_000;
 const VERSION_WAIT_MS = 2_000;
@@ -97,7 +108,9 @@ export class PrinterConnection {
   readonly #config: PrinterConfig;
   readonly #port: number;
   readonly #ca: readonly string[];
+  readonly #freshnessMs: number;
   #opening: Promise<void> | undefined;
+  #refreshing: Promise<boolean> | undefined;
   #socket: tls.TLSSocket | undefined;
   #client: MqttClient | undefined;
   #closed = false;
@@ -113,16 +126,40 @@ export class PrinterConnection {
     this.#config = config;
     this.#port = options.port ?? MQTT_TLS_PORT;
     this.#ca = options.ca ?? BAMBU_CA_CERTIFICATES;
+    this.#freshnessMs = options.freshnessMs ?? FRESHNESS_MS;
   }
 
-  /** The latest status, connecting first if needed. Fails with a PrinterError within the time limit. */
+  get connected(): boolean {
+    return this.#client?.connected ?? false;
+  }
+
+  /**
+   * The latest status, connecting first if needed. Fails with a PrinterError
+   * within the time limit when there is none. When the printer is connected but
+   * has gone quiet, gives the last known status, marked `stale`.
+   */
   async getSnapshot(options: { waitForInfo?: boolean } = {}): Promise<PrinterSnapshot> {
     const deadline = Date.now() + this.#config.timeoutMs;
     await this.#ensureOpen();
-    if (Date.now() - this.#askedAt > FULL_STATUS_MAX_AGE_MS) this.#askForFullStatus();
+    if (!this.#complete || this.#isStale()) {
+      // Ask again on every call that needs it: the last request may have gone unanswered.
+      this.#refreshing ??= this.#refresh(deadline).finally(() => {
+        this.#refreshing = undefined;
+      });
+      await this.#refreshing;
+    } else if (Date.now() - this.#askedAt > FULL_STATUS_MAX_AGE_MS) {
+      this.#askForFullStatus();
+    }
+    if (options.waitForInfo && this.#print) {
+      await this.#waitUntil(
+        () => this.#info !== undefined,
+        Math.min(deadline, Date.now() + VERSION_WAIT_MS),
+      );
+    }
 
-    const answered = await this.#waitUntil(() => this.#complete, deadline);
-    if (!this.#print || (!answered && !("gcode_state" in this.#print))) {
+    // Only now: the connection can drop during either wait, and takes the status with it.
+    const print = this.#print;
+    if (!print || (!this.#complete && !("gcode_state" in print))) {
       throw new PrinterError(
         this.#client
           ? "The printer can't be reached: it accepted the connection but sent no status in time. " +
@@ -131,18 +168,28 @@ export class PrinterConnection {
               "connections at once: close another program that is connected to it, and try again.",
       );
     }
-    if (options.waitForInfo) {
-      await this.#waitUntil(
-        () => this.#info !== undefined,
-        Math.min(deadline, Date.now() + VERSION_WAIT_MS),
-      );
-    }
     return {
-      print: this.#print,
+      print,
       info: this.#info,
       complete: this.#complete,
       updatedAt: this.#updatedAt,
+      stale: this.#isStale(),
     };
+  }
+
+  #isStale(): boolean {
+    return Date.now() - this.#updatedAt.getTime() > this.#freshnessMs;
+  }
+
+  /** Requests the full status and waits for it, or for any new report when there already is one. */
+  #refresh(deadline: number): Promise<boolean> {
+    const hadStatus = this.#complete;
+    const before = this.#updatedAt;
+    this.#askForFullStatus();
+    return this.#waitUntil(
+      () => this.#complete && (!hadStatus || this.#updatedAt !== before),
+      deadline,
+    );
   }
 
   /** Says goodbye to the printer, which frees its connection slot, and stays closed. */
@@ -179,7 +226,6 @@ export class PrinterConnection {
       this.#drop();
       throw error;
     }
-    this.#askForFullStatus();
     this.#publish({ info: { sequence_id: "0", command: "get_version" } });
   }
 
@@ -244,6 +290,16 @@ export class PrinterConnection {
     client.on("message", (_topic, payload) => {
       if (this.#client === client) this.#receive(payload);
     });
+    let unfinishedBytes = 0;
+    client.on("packetreceive", () => {
+      unfinishedBytes = 0;
+    });
+    socket.on("data", (chunk: Buffer) => {
+      unfinishedBytes += chunk.length;
+      if (unfinishedBytes <= MAX_UNFINISHED_BYTES) return;
+      log("Closed the connection: the printer sent a message that is far too large.");
+      socket.destroy();
+    });
 
     return new Promise((resolve, reject) => {
       let settled = false;
@@ -285,7 +341,7 @@ export class PrinterConnection {
     this.#publish({ pushing: { sequence_id: "0", command: "pushall" } });
   }
 
-  // Private, and called with exactly two payloads (both above): "send me your
+  // Private, and called with exactly two payloads (both in this class): "send me your
   // status" and "send me your version". Nothing here can change the printer.
   #publish(
     request:
@@ -302,33 +358,41 @@ export class PrinterConnection {
     );
   }
 
+  /** Handles one message. A bad one is logged and ignored: it must never stop the server. */
   #receive(payload: Buffer): void {
-    let message: unknown;
-    try {
-      message = JSON.parse(payload.toString("utf8"));
-    } catch {
-      log("Ignored a message from the printer that isn't valid JSON.");
+    if (payload.length > MAX_MESSAGE_BYTES) {
+      log(`Ignored a message from the printer that is too large (${payload.length} bytes).`);
       return;
     }
+    try {
+      this.#apply(JSON.parse(payload.toString("utf8")));
+    } catch (error) {
+      // Not the error's text: a JSON error quotes the message it failed on.
+      const reason = error instanceof SyntaxError ? "it isn't valid JSON" : "it can't be read";
+      log(`Ignored a message from the printer: ${reason}.`);
+      return;
+    }
+    this.#wake();
+  }
+
+  #apply(message: unknown): void {
     if (!isObject(message)) return;
     const { print, info } = message;
     if (isObject(info) && info.command === "get_version" && Array.isArray(info.module)) {
-      this.#info = info;
+      this.#info = mergeReport({}, info);
     }
     // Other commands are answers to other programs' requests, not status.
-    if (isObject(print) && (print.command === undefined || print.command === "push_status")) {
-      const isFull = FULL_STATUS_FIELDS.every((field) => field in print);
-      if (isFull && this.#awaitingFullStatus) {
-        // A fresh start, so units that were unplugged since don't linger.
-        this.#print = mergeReport({}, print);
-        this.#awaitingFullStatus = false;
-        this.#complete = true;
-      } else {
-        this.#print = mergeReport(this.#print ?? {}, print);
-      }
-      this.#updatedAt = new Date();
+    if (!isObject(print)) return;
+    if (print.command !== undefined && print.command !== "push_status") return;
+    if (this.#awaitingFullStatus && FULL_STATUS_FIELDS.every((field) => field in print)) {
+      // A fresh start, so units that were unplugged since don't linger.
+      this.#print = mergeReport({}, print);
+      this.#awaitingFullStatus = false;
+      this.#complete = true;
+    } else {
+      this.#print = mergeReport(this.#print ?? {}, print);
     }
-    this.#wake();
+    this.#updatedAt = new Date();
   }
 
   /** Forgets the connection and the status that came with it. */

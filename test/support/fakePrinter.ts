@@ -23,6 +23,8 @@ export interface FakePrinterOptions {
   /** What the printer answers to a request for its full status. Null: nothing. */
   status?: object | null;
   version?: object | null;
+  /** How many requests for the full status to ignore first. */
+  ignoreRequests?: number;
 }
 
 export interface FakePrinter {
@@ -47,6 +49,7 @@ export interface FakePrinter {
 /** A stand-in for an H2D that exists only on this computer, inside the tests. */
 export async function startFakePrinter(options: FakePrinterOptions = {}): Promise<FakePrinter> {
   const sample = fixture("h2d");
+  let ignoreRequests = options.ignoreRequests ?? 0;
   let status = options.status === undefined ? sample.pushall : options.status;
   const version = options.version === undefined ? sample.get_version : options.version;
 
@@ -93,7 +96,10 @@ export async function startFakePrinter(options: FakePrinterOptions = {}): Promis
     if (!client) return;
     const body = JSON.parse(packet.payload.toString());
     printer.requests.push({ topic: packet.topic, body });
-    if (body.pushing?.command === "pushall" && status) void sendReport(status);
+    if (body.pushing?.command === "pushall") {
+      if (ignoreRequests > 0) ignoreRequests -= 1;
+      else if (status) void sendReport(status);
+    }
     if (body.info?.command === "get_version" && version) void sendReport(version);
   });
   broker.on("client", (client) => {
