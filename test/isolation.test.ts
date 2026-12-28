@@ -38,7 +38,11 @@ describe("test isolation", () => {
       attempt(() => https.get(`https://${OUTSIDE}/`)),
       BLOCKED,
     );
-    await assert.rejects(fetch("https://example.com/"));
+    // fetch wraps the reason it failed.
+    await assert.rejects(fetch("https://example.com/"), (error: any) => {
+      assert.match(String(error.cause?.message), BLOCKED);
+      return true;
+    });
   });
 
   it("allows connections that stay on this computer", async () => {
