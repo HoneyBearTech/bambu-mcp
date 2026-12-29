@@ -17,7 +17,7 @@ All notable changes to bambu-mcp are documented here. The format follows
   been reported; until then the server soon asks the printer again.
 - Every answer says how old the printer's last report is. After 30 seconds without a report the server asks for
   a new one, and marks its answer as outdated if none comes. Reports without any actual value don't count.
-- Limits on what the printer can send: messages over 1 MB or nested too deeply are ignored, long lists and texts
+- Limits on what the printer can send: messages over 256 KB or nested too deeply are ignored, long lists and texts
   are cut, only the values the tools read are kept, and `get_printer_errors` lists at most 20 errors. When part of
   the errors, the AMS or the nozzles had to be left out, the answers say so until that same part has been
   sent again.
@@ -30,7 +30,10 @@ All notable changes to bambu-mcp are documented here. The format follows
   `errorsNotShownOnPrinter`, and `npm run check-printer` prints them on a line of their own. The list of codes is
   bundled.
 - `npm run check-printer -- --raw-errors`, which also prints the printer's raw error and print-state fields. It shows
-  only numbers and short words, and replaces every other text and any that contains the access code, serial number,
-  printer address, or a job or file name.
+  only numbers and short words, and replaces every other text, anything written like a network address, and any text
+  that shares 4 or more characters in a row with the access code, serial number, printer address, or a job or file
+  name.
+- After a message from the printer that had to be ignored, the errors are unknown or "at least" a number until the
+  printer has sent them again, and `npm run check-printer` says "Errors: unknown" when it couldn't read them all.
 - Numbers in the printer's messages are never rounded to another: one that can't be read exactly, such as `1e-400`,
   counts as unreadable instead of as 0.

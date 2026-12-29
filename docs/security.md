@@ -16,9 +16,11 @@
 - **Your chat app's settings win.** `.env` only fills in settings the app didn't give, and only the `BAMBU_`
   ones. Nothing in the environment can turn that around, so an old `.env` can't switch the certificate check
   off when the app says it stays on.
-- **Bad messages don't stop the server.** Messages over 1 MB, nested more than 32 levels deep or not valid JSON
-  are ignored and logged without their content. If more than 2 MB arrives without completing a message, the
-  server hangs up.
+- **Bad messages don't stop the server.** Messages over 256 KB (the sample reports are 11 to 14 KB), nested more than 32
+  levels deep or not valid JSON are ignored and logged without their content. If more than 512 KB arrives without
+  completing a message, the server hangs up. An ignored message may have held a new error, so until the printer has
+  sent its errors again, they are "at least" a number or unknown, never "none". The server soon asks for them again
+  when it is used.
 - **What it keeps is limited, and it says when something is missing.** Only the values that the tools read are
   kept, at every level of a report, and only for parts an H2D can have (so not for a third nozzle, or a part with
   an unreadable number). Lists are cut at 256 entries, and names and other free texts at 256 characters. Numbers
@@ -32,23 +34,28 @@
   ignored without a note in the answers or a count in the log (unless it comes after the first 256 entries of its
   list).
 - **The raw error diagnostic is off unless you ask for it.** Only `npm run check-printer -- --raw-errors` keeps
-  the printer's error and print-state fields as they were sent: `hms` with every field of its entries,
+  the printer's error and print-state fields: `hms` with every field of its entries,
   `print_error`, `mc_print_error_code`, `err`, `err2`, `fail_reason` and `gcode_state`. It holds the latest value
   of each until it exits. The limits on a message's size and depth still apply; the limits on lists and texts don't
   apply to these fields. It sends the printer nothing new, and the server that the chat app starts always has it
   switched off.
-- **The diagnostic shows only what is known to be harmless.** Numbers, `true`, `false` and `null` are shown as
-  sent, except a number that contains the access code or serial number. A text from the printer is shown only if it
-  is all digits, all hex digits, or a word of at most 24 characters (`A-Z a-z 0-9 _ . : -`), and only if it doesn't
-  contain the access code, the serial number, the printer's address (as configured, and the one it stands for), or a
-  job or file name (also without its folder and extension). Upper and lower case and look-alike forms of the same
-  letter count as the same. Every other text is replaced by its length, such as `[text, 37 characters]`, in the raw
-  fields, in the names of fields inside them, and in the summary, which leaves out the job name. The tool's own words
-  and the model name "Bambu Lab H2D" aren't checked. The raw fields are always printed as valid JSON. An unexpected
-  error isn't quoted.
+- **The diagnostic shows only what passes a check.** `true`, `false`, `null` and numbers are shown, except a number
+  that contains the whole access code or serial number. A number keeps its value but not always its spelling: `1.00`
+  is shown as `1` and `1e3` as `1000`. Only a number that can't be read exactly is shown as it was written. A text
+  from the printer is shown only if all of this is true:
+  - It is at most 32 hex digits, or a word of at most 24 characters (`A-Z a-z 0-9 _ . : -`).
+  - It isn't written like an IPv4, IPv6 or MAC address. A firmware version such as `01.04.20.00` is fine.
+  - It doesn't share a run of 4 or more letters or digits with the access code, the serial number, the printer's
+    address (as configured, and the one it stands for), or a job or file name. Separators, upper and lower case, and
+    look-alike forms of the same letter make no difference. The extension of a file name doesn't count.
+
+  Every other text is replaced by its length, such as `[text, 37 characters]`: in the raw fields, in the names of
+  fields inside them (except `attr` and `code`, which every error has), and in the summary, which leaves out the job
+  name. The tool's own words and the model name "Bambu Lab H2D" aren't checked. The raw fields are always printed as
+  valid JSON. An unexpected error isn't quoted.
 - **The names to check against are limited too.** The diagnostic keeps at most 32 job and file names of at most 1 KB
-  each. When there were more, or one is longer or isn't a text or number, it replaces every text that isn't a number
-  for the rest of the run, and says so.
+  each. When there were more, one is longer or isn't a text or number, or a message had to be ignored, it replaces
+  every text that isn't a number for the rest of the run, and says so.
 - **Numbers are never rounded to another.** A number that can't be read exactly, such as `196618.00000000001` or
   `1e-400`, counts as unreadable for a code, a flag or any other whole number.
 - **Empty messages don't pass for news.** A report only counts as recent when it holds at least one actual value
@@ -65,9 +72,14 @@
   to its answers.
 - **Text from the printer.** Job and filament names are written by whoever made the file. Control characters
   are removed and long names are cut, but the words themselves reach the chat app.
-- **Short words and numbers in the raw error diagnostic.** `--raw-errors` can't tell what a single short word or a
-  number means. Part of a job name, a private value shorter than 4 characters, or something personal that a future
-  firmware puts there can still be shown, so look the output over before you post it.
+- **Short words and numbers in the raw error diagnostic.** `--raw-errors` can't tell what a short word or a number
+  means, so look the output over before you post it. What can still show:
+  - Numbers. Only one that contains the whole access code or serial number is replaced, not one that holds a part of
+    it, or an address or a job name.
+  - Pieces of 3 characters or fewer, and private values that short.
+  - A job name that is translated, abbreviated or misspelled so that no 4 letters or digits in a row are the same.
+  - Any other short word or up to 32 hex digits that a future firmware puts there, such as the name of a person or
+    an account, or an address in an unusual form.
 - **Other people on your network.** Anyone with the access code can connect to the printer without this server.
 - **The printer itself**, its firmware, and Bambu's cloud.
 
