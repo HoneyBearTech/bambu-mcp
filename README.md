@@ -1,13 +1,34 @@
 # bambu-mcp
 
+[![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue.svg)](LICENSE)
+[![Node.js 24.2+](https://img.shields.io/badge/node-%3E%3D24.2-brightgreen.svg)](https://nodejs.org)
+![Read-only](https://img.shields.io/badge/printer%20access-read--only-informational.svg)
+![Local network only](https://img.shields.io/badge/cloud-not%20used-informational.svg)
+
 An [MCP](https://modelcontextprotocol.io) server that lets a desktop chat app read what your **Bambu Lab
 H2D** 3D printer is doing. It runs on your own computer and talks to the printer directly over your home
 network: nothing is sent to Bambu's cloud, and no printer setting needs to change.
 
 It is **read-only**. It can't start, stop or change anything on the printer.
 
-> It has been tested against a simulated printer and sample H2D data. Run the
-> [connection check](#3-check-the-connection) first to see that it works with yours.
+> **Early version.** It has been tested against a simulated printer and sample H2D data, not yet a real H2D.
+> Run the [connection check](#3-check-the-connection) first to see that it works with yours.
+
+**Contents:** [What you can ask](#what-you-can-ask) · [Setting it up](#setting-it-up) ·
+[How current the answers are](#how-current-the-answers-are) · [Keep the access code private](#keep-the-access-code-private) ·
+[Settings](#settings) · [If something doesn't work](#if-something-doesnt-work) · [Updating](#updating) ·
+[What it doesn't do yet](#what-it-doesnt-do-yet) · [Development](#development)
+
+## How it works
+
+```text
+chat app  ──(starts it on your computer)──▶  bambu-mcp  ──(home network, encrypted)──▶  H2D
+```
+
+The server connects to the printer's own local connection (MQTT over TLS on port 8883), using the printer's LAN
+access code. Before it sends the code, it checks the printer's certificate to make sure it is talking to *your*
+printer, and it refuses to connect if that check fails. It only ever asks the printer for its status and its
+firmware version.
 
 ## What you can ask
 
@@ -20,7 +41,13 @@ The server has four tools:
 | `get_printer_errors` | Active error codes, each with a link to look it up on Bambu Lab's support site |
 | `get_printer_info` | Model, firmware, whether the connection works and when the printer last reported, and whether Developer Mode is on |
 
-For example: "How long until my print is done?" or "Which AMS slots are nearly empty?"
+For example: "How long until my print is done?", "Which AMS slots are nearly empty?" or "Are there any
+errors on the printer?"
+
+Colors are given as `#RRGGBBAA`. Clear (transparent) filament shows as `#00000000`.
+
+If the server can't read a value cleanly, it leaves it out (`null`) rather than guessing, and it never says
+there are no errors unless it has actually read the printer's error list.
 
 ## Setting it up
 
@@ -48,7 +75,14 @@ for the printer in your router's settings.
 
 ### 3. Check the connection
 
-Copy `.env.example` to `.env`, fill in the three values, and run:
+Make a settings file from the example and open it in a text editor:
+
+```sh
+cp .env.example .env
+```
+
+Fill in the three values from step 2 (files starting with a dot are hidden in most file browsers, so open it
+from the terminal or your editor), then run:
 
 ```sh
 npm run check-printer
@@ -129,6 +163,27 @@ What the server shows, such as job names and filament details, goes to the chat 
 - **"Refused to connect"**: the device at that address couldn't prove it is your printer. Check the address and
   the serial number first. If both are right, please
   [open an issue](https://github.com/HoneyBearTech/bambu-mcp/issues) (without your serial or access code).
+
+## Updating
+
+In the folder from step 1:
+
+```sh
+git pull
+npm ci
+```
+
+Then restart your chat app.
+
+## What it doesn't do yet
+
+- **Control the printer** (pause, resume, stop, heating, starting a print). This is planned. Controls will be
+  off unless you switch them on in the settings, because they need the printer's Developer Mode, which requires
+  LAN Only Mode and so turns off the Bambu Handy app and cloud printing.
+- **The camera** and **the printer's file list** are planned too.
+- **Other Bambu Lab printers** aren't supported: it is built and tested for the H2D only.
+
+See the [roadmap](docs/roadmap.md) for the plan.
 
 ## Development
 
