@@ -201,7 +201,8 @@ export class PrinterConnection {
     if (Date.now() < mayAskAt) {
       // The last request may still be answered. Ask again only once enough time has passed.
       const answered = await this.#waitUntil(done, Math.min(mayAskAt, deadline));
-      if (answered || !this.#client || Date.now() >= deadline) return;
+      // Compares the planned times, not the clock: a timer can fire a millisecond early.
+      if (answered || !this.#client || mayAskAt >= deadline) return;
     }
     this.#askForFullStatus();
     await this.#waitUntil(done, deadline);

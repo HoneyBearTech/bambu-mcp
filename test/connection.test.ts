@@ -330,7 +330,7 @@ describe("when the printer goes quiet", () => {
   it("keeps asking until the essential parts have come, but not too often", async () => {
     const core = { print: { gcode_state: "RUNNING", mc_percent: 6 } };
     const printer = await printerWith({ status: core });
-    const connection = connect(printer, { timeoutMs: 1_000 }, { requestIntervalMs: 1_500 });
+    const connection = connect(printer, { timeoutMs: 2_000 }, { requestIntervalMs: 2_100 });
     const first = await connection.getSnapshot();
     assert.deepEqual(first.missing, ["error list", "AMS", "nozzles and tool head"]);
     assert.equal(pushalls(printer), 1);
@@ -345,6 +345,20 @@ describe("when the printer goes quiet", () => {
     const connection = connect(printer, { timeoutMs: 400 });
     await failure(connection);
     await failure(connection);
+    assert.equal(pushalls(printer), 1);
+  });
+
+  it("doesn't repeat a request early when a timer fires early", async (t) => {
+    const printer = await printerWith({ status: null });
+    const connection = connect(printer, { timeoutMs: 400 });
+    await failure(connection);
+    // Timers may fire about a millisecond early. Make sure of it.
+    const realSetTimeout = globalThis.setTimeout;
+    t.mock.method(globalThis, "setTimeout", ((run: () => void, ms = 0) =>
+      realSetTimeout(run, Math.max(0, ms - 50))) as any);
+    await failure(connection);
+    t.mock.restoreAll();
+    await new Promise((resolve) => setTimeout(resolve, 200));
     assert.equal(pushalls(printer), 1);
   });
 
