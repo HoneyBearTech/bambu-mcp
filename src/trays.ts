@@ -39,6 +39,11 @@ export const POSSIBLE_UNITS: readonly number[] = [
   0, 1, 2, 3, 128, 129, 130, 131, 132, 133, 134, 135,
 ];
 
+/** An AMS HT has a single slot. */
+export function slotsOf(unitId: number): readonly number[] {
+  return unitId >= 128 ? [0] : [0, 1, 2, 3];
+}
+
 /** Do the presence bits say there is a spool in this slot? */
 export function slotOccupied(presenceBits: unknown, unitId: number, slot: number): boolean | null {
   return hexBit(presenceBits, unitId >= 128 ? 16 + (unitId - 128) + slot : unitId * 4 + slot);

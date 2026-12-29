@@ -284,6 +284,28 @@ describe("merging updates", () => {
     }
   });
 
+  it("misses the AMS until every slot that holds a spool is reported", () => {
+    const ams = (slots: string[], bits: string) => ({
+      ...full(),
+      ams: {
+        ams_exist_bits: "1",
+        tray_exist_bits: bits,
+        ams: [{ id: "0", tray: slots.map((id) => ({ id, state: 11 })) }],
+      },
+    });
+    const partial = mergeReport({}, ams(["0"], "f"));
+    assert.deepEqual(missingSections(partial), ["AMS"]);
+    assert.deepEqual(missingSections(mergeReport(partial, ams(["1", "2"], "f"))), ["AMS"]);
+    assert.deepEqual(missingSections(mergeReport(partial, ams(["1", "2", "3"], "f"))), []);
+    assert.deepEqual(missingSections(mergeReport({}, ams(["0"], "1"))), [], "the rest is empty");
+    // Bits of a unit that is no longer plugged in don't matter; those of an AMS HT do.
+    assert.deepEqual(missingSections(mergeReport({}, ams(["0"], "f1"))), []);
+    const spools = fixture("h2d-external-spool").pushall.print;
+    assert.deepEqual(missingSections(mergeReport({}, spools)), []);
+    spools.ams.ams.at(-1).tray = [];
+    assert.deepEqual(missingSections(mergeReport({}, spools)), ["AMS"]);
+  });
+
   it("only counts a report as status when it holds a value", () => {
     for (const nothing of [
       {},

@@ -1,6 +1,6 @@
 import { PRINT_FIELDS, type RawPrint } from "./fields.js";
 import { isObject, type JsonObject } from "./json.js";
-import { byId, hexBits, POSSIBLE_UNITS, unitExists } from "./trays.js";
+import { byId, hexBits, POSSIBLE_UNITS, slotOccupied, slotsOf, unitExists } from "./trays.js";
 
 /**
  * Fields that say something about the printer. A message without any of them
@@ -72,7 +72,22 @@ function hasAms({ ams }: RawPrint): boolean {
   const units = byId(ams.ams);
   if (units.size !== ams.ams.length) return false;
   if ([...units.values()].some((unit) => !Array.isArray(unit.tray))) return false;
-  return POSSIBLE_UNITS.every((id) => !unitExists(ams.ams_exist_bits, id) || units.has(id));
+  return POSSIBLE_UNITS.every((id) => {
+    const plugged = unitExists(ams.ams_exist_bits, id);
+    if (plugged === false) return true;
+    const trays = byId(units.get(id)?.tray);
+    // Also every slot that is said to hold a spool.
+    return (
+      (plugged === null || units.has(id)) &&
+      slotsOf(id).every((slot) => !slotOccupied(ams.tray_exist_bits, id, slot) || trays.has(slot))
+    );
+  });
+}
+
+/** The printer sent AMS data, but not all of it. */
+export function isAmsPartial(print: JsonObject): boolean {
+  const raw: RawPrint = print;
+  return Array.isArray(raw.ams?.ams) && !hasAms(raw);
 }
 
 function hasNozzles({ device }: RawPrint): boolean {

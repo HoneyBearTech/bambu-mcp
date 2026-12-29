@@ -10,7 +10,7 @@ import { errorMessage, log } from "./log.js";
 import { isObject, type JsonObject } from "./json.js";
 import { INFO_FIELDS } from "./fields.js";
 import { mergeReport } from "./merge.js";
-import { hasStatus, isComplete, missingSections, type Section } from "./sections.js";
+import { hasStatus, isAmsPartial, isComplete, missingSections, type Section } from "./sections.js";
 
 /** A problem worded for the person using the tool. Never holds the address, serial or access code. */
 export class PrinterError extends Error {}
@@ -155,7 +155,7 @@ export class PrinterConnection {
         this.#refreshing = undefined;
       });
       await this.#refreshing;
-    } else if (Date.now() - this.#askedAt > FULL_STATUS_MAX_AGE_MS) {
+    } else if (Date.now() - this.#askedAt > this.#fullStatusMaxAge()) {
       this.#askForFullStatus();
     }
     if (options.waitForInfo && this.#print) {
@@ -183,6 +183,12 @@ export class PrinterConnection {
       updatedAt: this.#updatedAt,
       stale: this.#isStale(),
     };
+  }
+
+  /** An AMS that is only partly reported is asked about again soon, but not waited for. */
+  #fullStatusMaxAge(): number {
+    const partial = this.#print !== undefined && isAmsPartial(this.#print);
+    return partial ? this.#requestIntervalMs : FULL_STATUS_MAX_AGE_MS;
   }
 
   #isStale(): boolean {

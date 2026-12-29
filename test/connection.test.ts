@@ -365,6 +365,21 @@ describe("when the printer goes quiet", () => {
     assert.equal(pushalls(printer), 1);
   });
 
+  it("soon asks again when only some of the AMS slots were reported", async () => {
+    const status = fixture("h2d").pushall;
+    status.print.ams.ams[0].tray.length = 1;
+    const printer = await printerWith({ status });
+    const connection = connect(printer, {}, { requestIntervalMs: 0 });
+    assert.deepEqual((await connection.getSnapshot()).missing, ["AMS"]);
+    printer.setStatus(fixture("h2d").pushall);
+    const deadline = Date.now() + 10_000;
+    while ((await connection.getSnapshot()).missing.length > 0) {
+      assert.ok(Date.now() < deadline, "the printer was never asked again");
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.ok(pushalls(printer) >= 2);
+  });
+
   it("doesn't ask again while reports are fresh", async () => {
     const printer = await printerWith();
     const connection = connect(printer);
