@@ -27,7 +27,10 @@ function spool(value: Spool | null, empty: boolean): string {
 }
 
 /** The short text `npm run check-printer` prints. */
-export function summarize({ print, info, missing }: PrinterSnapshot): string {
+export function summarize(
+  { print, info, missing }: PrinterSnapshot,
+  { showJobName = true } = {},
+): string {
   const about = parseInfo(print, info);
   const status = parseStatus(print);
   const ams = parseAms(print);
@@ -40,7 +43,7 @@ export function summarize({ print, info, missing }: PrinterSnapshot): string {
     `Developer Mode: ${developerMode}`,
     `State:          ${status.state ?? UNKNOWN}`,
     `Stage:          ${status.stage ?? UNKNOWN}`,
-    `Job:            ${status.jobName ?? "none"}`,
+    ...(showJobName ? [`Job:            ${status.jobName ?? "none"}`] : []),
     `Progress:       ${status.progressPercent ?? "?"}%, layer ${status.layer ?? "?"} of ${status.totalLayers ?? "?"}, ${status.minutesLeft ?? "?"} min left`,
     ...status.nozzles.map(
       (nozzle) => `${`Nozzle (${nozzle.side}):`.padEnd(16)}${temperature(nozzle.temperature)}`,

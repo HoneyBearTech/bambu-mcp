@@ -7,7 +7,7 @@ import { registerTools } from "./tools.js";
 import { APP_VERSION } from "./version.js";
 
 /** Runs the MCP server on stdin/stdout until the chat app goes away. */
-export async function runServer(options: ConnectionOptions = {}): Promise<void> {
+export async function runServer(options: Omit<ConnectionOptions, "rawErrors"> = {}): Promise<void> {
   // Settings are read on first use, so the server starts and lists its tools
   // even when they are missing or the printer is off.
   let connection: PrinterConnection | undefined;

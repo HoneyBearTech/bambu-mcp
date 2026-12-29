@@ -21,10 +21,14 @@ export function printerSettings(
 }
 
 /** Starts a script the way a chat app does. The network guard is always loaded first. */
-export function start(script: string, settings: NodeJS.ProcessEnv = {}) {
+export function start(
+  script: string,
+  settings: NodeJS.ProcessEnv = {},
+  args: readonly string[] = [],
+) {
   const child = spawn(
     process.execPath,
-    ["--import", "tsx", "--import", setup, path.join(repo, script)],
+    ["--import", "tsx", "--import", setup, path.join(repo, script), ...args],
     { cwd: repo, env: { ...process.env, BAMBU_TEST_CHILD: "1", ...settings } },
   );
   const output = { stdout: "", stderr: "" };

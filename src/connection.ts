@@ -10,6 +10,7 @@ import { errorMessage, log } from "./log.js";
 import { isObject, type JsonObject } from "./json.js";
 import { INFO_FIELDS } from "./fields.js";
 import { mergeReport, pick } from "./merge.js";
+import { captureRawErrors, type RawErrors } from "./rawErrors.js";
 import { hasStatus, isAmsPartial, isComplete, missingSections, type Section } from "./sections.js";
 
 /** A problem worded for the person using the tool. Never holds the address, serial or access code. */
@@ -23,6 +24,8 @@ export interface ConnectionOptions {
   freshnessMs?: number;
   /** The shortest time between two requests for the full status. Only the tests shorten it. */
   requestIntervalMs?: number;
+  /** Also keep the printer's error fields as sent. Only for `check-printer --raw-errors`, never the server. */
+  rawErrors?: boolean;
 }
 
 export interface PrinterSnapshot {
@@ -36,6 +39,8 @@ export interface PrinterSnapshot {
   updatedAt: Date;
   /** True when that is too long ago and the printer didn't answer a new request either. */
   stale: boolean;
+  /** Only with the `rawErrors` option. */
+  rawErrors?: RawErrors;
 }
 
 const MQTT_TLS_PORT = 8883;
@@ -118,6 +123,7 @@ export class PrinterConnection {
   readonly #ca: readonly string[];
   readonly #freshnessMs: number;
   readonly #requestIntervalMs: number;
+  readonly #keepRawErrors: boolean;
   #opening: Promise<void> | undefined;
   #refreshing: Promise<void> | undefined;
   #socket: tls.TLSSocket | undefined;
@@ -125,6 +131,7 @@ export class PrinterConnection {
   #closed = false;
   #print: JsonObject | undefined;
   #info: JsonObject | undefined;
+  #rawErrors: RawErrors | undefined;
   #askedAt = 0;
   #updatedAt = new Date(0);
   readonly #waiters = new Set<() => void>();
@@ -135,6 +142,7 @@ export class PrinterConnection {
     this.#ca = options.ca ?? BAMBU_CA_CERTIFICATES;
     this.#freshnessMs = options.freshnessMs ?? FRESHNESS_MS;
     this.#requestIntervalMs = options.requestIntervalMs ?? REQUEST_INTERVAL_MS;
+    this.#keepRawErrors = options.rawErrors ?? false;
   }
 
   get connected(): boolean {
@@ -182,6 +190,7 @@ export class PrinterConnection {
       missing: missingSections(print),
       updatedAt: this.#updatedAt,
       stale: this.#isStale(),
+      ...(this.#rawErrors ? { rawErrors: this.#rawErrors } : {}),
     };
   }
 
@@ -391,7 +400,8 @@ export class PrinterConnection {
       return;
     }
     try {
-      this.#apply(JSON.parse(payload.toString("utf8")));
+      const text = payload.toString("utf8");
+      this.#apply(JSON.parse(text), text);
     } catch (error) {
       // Not the error's text: a JSON error quotes the message it failed on.
       const reason = error instanceof SyntaxError ? "it isn't valid JSON" : "it can't be read";
@@ -401,7 +411,7 @@ export class PrinterConnection {
     this.#wake();
   }
 
-  #apply(message: unknown): void {
+  #apply(message: unknown, text: string): void {
     if (!isObject(message)) return;
     const { print, info } = message;
     if (isObject(info) && info.command === "get_version" && Array.isArray(info.module)) {
@@ -412,6 +422,11 @@ export class PrinterConnection {
     if (print.command !== undefined && print.command !== "push_status") return;
     // Always merged, never replaced: no report is sure to hold everything.
     this.#print = mergeReport(this.#print ?? {}, print, logDropped);
+    // After the merge, which refuses a report that is nested too deeply.
+    if (this.#keepRawErrors) {
+      const address = this.#socket?.remoteAddress;
+      this.#rawErrors = captureRawErrors(this.#rawErrors, text, print, address);
+    }
     if (hasStatus(print)) this.#updatedAt = new Date();
   }
 
@@ -423,6 +438,7 @@ export class PrinterConnection {
     this.#socket = undefined;
     this.#print = undefined;
     this.#info = undefined;
+    this.#rawErrors = undefined;
     this.#askedAt = 0;
     this.#updatedAt = new Date(0);
     client?.end(true);

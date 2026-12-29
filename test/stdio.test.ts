@@ -337,6 +337,22 @@ describe("the server, started as a chat app does", () => {
     }
   });
 
+  it("never keeps or shows the raw error fields", async () => {
+    const status = fixture("h2d").pushall;
+    status.print.hms = [{ attr: 50331904, code: 65543, note: "RAWVALUE" }];
+    Object.assign(status.print, { err: "RAWVALUE", err2: "RAWVALUE", fail_reason: "RAWVALUE" });
+    const settings = printerSettings(await printerWith(status));
+    const server = start(SERVER, settings, ["--raw-errors"]);
+    cleanups.push(() => server.child.kill("SIGKILL"));
+    await server.initialize();
+    for (const name of TOOLS) assert.ok(!(await server.callTool(name)).isError, name);
+    assert.doesNotMatch(server.output.stdout + server.output.stderr, /RAWVALUE|fail_reason/);
+    for (const file of ["index.ts", "server.ts", "tools.ts"]) {
+      const source = fs.readFileSync(path.join(repo, "src", file), "utf8");
+      assert.doesNotMatch(source, /rawErrors(?!">)/, file);
+    }
+  });
+
   it("never shows the access code when the printer refuses it", async () => {
     const printer = await printerWith();
     const wrong = "55554444";
