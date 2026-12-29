@@ -17,9 +17,17 @@
   ones. Nothing in the environment can turn that around, so an old `.env` can't switch the certificate check
   off when the app says it stays on.
 - **Bad messages don't stop the server.** Messages over 1 MB, nested more than 32 levels deep or not valid JSON
-  are ignored and logged without their content. Lists are cut at 256 entries and objects at 512 fields, and
-  the server keeps at most 2 MB of status. What it leaves out is counted in the log. If more than 2 MB arrives
-  without completing a message, the server hangs up.
+  are ignored and logged without their content. If more than 2 MB arrives without completing a message, the
+  server hangs up.
+- **What it keeps is limited, and it says when something is missing.** Main fields that no tool reads aren't
+  kept. Lists are cut at 256 entries and objects at 512 fields; the fields the tools read come first, at every
+  level. At most 2 MB of status is kept. When more arrives, the server first drops details that no tool reads,
+  then whole parts of the status, starting with the one that holds the most older data. It never drops the
+  error list, though a list that is far too large is cut. What it leaves out is counted in the log. If it came
+  from the errors, the AMS or the nozzles and tool head, the answers say that there may be more, until the
+  printer has sent that part in full again. Errors are then "at least" a number or unknown, never "none".
+- **Empty messages don't pass for news.** A report only counts as recent when it holds at least one actual value
+  about the printer's status.
 - **Connection slots.** The server connects on first use, disconnects properly when the chat app closes, and
   doesn't retry in the background.
 

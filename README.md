@@ -93,7 +93,8 @@ connection as not healthy.
 
 Right after connecting, the printer may not have reported everything yet. An answer then lists what is still
 missing (`notReportedYet`). Until the printer has sent its error list, the tools say so instead of reporting
-that there are no errors.
+that there are no errors. The same goes for the rare case that the printer sends more than the server keeps:
+the answer then says that there may be more errors, filament units or nozzles than it shows.
 
 `get_printer_errors` lists at most 20 errors and says how many it left out.
 

@@ -13,11 +13,14 @@ All notable changes to bambu-mcp are documented here. The format follows
 - `get_printer_status` includes the stage of the job, such as bed leveling or changing filament.
 - `get_ams_status` says so plainly when the printer reports no AMS data.
 - Answers list which parts of the status the printer hasn't reported yet, and never say that there are no errors
-  before the printer has sent its error list.
+  before the printer has sent its error list. The AMS counts as reported once every slot that holds a spool has
+  been reported; until then the server soon asks the printer again.
 - Every answer says how old the printer's last report is. After 30 seconds without a report the server asks for
-  a new one, and marks its answer as outdated if none comes.
+  a new one, and marks its answer as outdated if none comes. Reports without any actual value don't count.
 - Limits on what the printer can send: messages over 1 MB or nested too deeply are ignored, long lists
   and objects with too many fields are cut, at most 2 MB of status is kept, and `get_printer_errors` lists at most 20 errors.
+  The fields the tools read are kept first, and data no tool reads can't crowd them out. When part of
+  the errors, the AMS or the nozzles had to be left out, the answers say so.
 - A connection that proves it is talking to your printer: the certificate must be signed by Bambu Lab and name
   the configured serial number. `BAMBU_INSECURE_SKIP_TLS_VERIFY` can switch this off, with a warning in every
   answer.
