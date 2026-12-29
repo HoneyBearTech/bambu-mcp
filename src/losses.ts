@@ -1,75 +1,64 @@
-import { isListShape, isObjectShape, type Shape } from "./fields.js";
+import { idNumber, type Ids, isListShape, isObjectShape, type Shape } from "./fields.js";
 import { isObject } from "./json.js";
-import { SECTION_OF } from "./sections.js";
-import { idNumber } from "./trays.js";
 
 // Remembers exactly what the size limits took from the tracked sections, as
 // paths such as `device.nozzle.info[1].type`, until that same thing arrives again.
+// There are only as many paths as there are fields and parts that the tools read.
 //
 // Some losses have no path of their own, and are noted with what they were part of:
 //   `device.*`     fields of an object that no tool reads
-//   `ams.ams[?]`   entries of a list without a usable id
+//   `ams.ams[?]`   entries with an id that no tool shows
 //   `hms[]`        anything in a list that is always sent as a whole
-
-/** Far more than a real printer has parts. */
-const MAX_PATHS = 4096;
 
 /** Where a value belongs. A collective place stands for everything beneath it too. */
 export interface Place {
   readonly path: string;
   readonly collective: boolean;
+  /** The id of the list entry it is in, if any. */
+  readonly entryId: number | null;
 }
 
 export function topLevel(name: string): Place {
-  return { path: name, collective: false };
+  return { path: name, collective: false, entryId: null };
 }
 
 export function unreadIn(place: Place): Place {
-  return place.collective ? place : { path: `${place.path}.*`, collective: true };
+  return place.collective ? place : { ...place, path: `${place.path}.*`, collective: true };
 }
 
 export function fieldIn(place: Place, name: string): Place {
-  return place.collective ? place : { path: `${place.path}.${name}`, collective: false };
+  return place.collective ? place : { ...place, path: `${place.path}.${name}` };
 }
 
 export function wholeListIn(place: Place): Place {
-  return place.collective ? place : { path: `${place.path}[]`, collective: true };
+  return place.collective ? place : { ...place, path: `${place.path}[]`, collective: true };
 }
 
-export function entryIn(place: Place, entry: unknown): Place {
-  if (place.collective) return place;
+/** The id of an entry that the tools can show, or null. */
+export function shownId(entry: unknown, ids: Ids, list: Place): number | null {
   const id = isObject(entry) ? idNumber(entry) : null;
+  return id !== null && ids(id, list.entryId) ? id : null;
+}
+
+export function entryIn(list: Place, id: number | null): Place {
+  if (list.collective) return list;
   return id === null
-    ? { path: `${place.path}[?]`, collective: true }
-    : { path: `${place.path}[${id}]`, collective: false };
+    ? { ...list, path: `${list.path}[?]`, collective: true }
+    : { path: `${list.path}[${id}]`, collective: false, entryId: id };
 }
 
 export class Losses {
   /** How many entries this update lost. */
   dropped = 0;
   readonly paths: Set<string>;
-  /** The top-level field being worked on, unless there is nothing (more) to note about it. */
-  #field: string | undefined;
 
   constructor(before: Iterable<string>) {
     this.paths = new Set(before);
   }
 
-  /** Says which top-level field the next calls are about. */
-  startField(field: string): void {
-    this.#field = SECTION_OF.has(field) && !this.paths.has(`${field}!`) ? field : undefined;
-  }
-
   /** Notes that whatever is at this path is not, or not completely, what the printer sent. */
   add({ path }: Place): void {
-    if (this.#field === undefined || this.paths.has(path)) return;
-    if (this.paths.size < MAX_PATHS) {
-      this.paths.add(path);
-    } else {
-      // Too many to remember one by one: `!` stays until the connection is closed.
-      this.paths.add(`${this.#field}!`);
-      this.#field = undefined;
-    }
+    this.paths.add(path);
   }
 
   /** One entry or field was left out. */
@@ -80,7 +69,6 @@ export class Losses {
 
   /** Notes everything the tools read of a value that is given up. */
   addAll(value: unknown, shape: Shape | undefined, place: Place): void {
-    if (this.#field === undefined) return;
     if (place.collective) {
       this.add(place);
     } else if (isObject(value) && isObjectShape(shape)) {
@@ -89,8 +77,11 @@ export class Losses {
         else this.add(unreadIn(place));
       }
     } else if (Array.isArray(value) && isListShape(shape)) {
-      if (shape[1] === "by id") {
-        for (const entry of value) this.addAll(entry, shape[0], entryIn(place, entry));
+      const [entryShape, ids] = shape;
+      if (ids) {
+        for (const entry of value) {
+          this.addAll(entry, entryShape, entryIn(place, shownId(entry, ids, place)));
+        }
       } else {
         this.add(wholeListIn(place));
       }

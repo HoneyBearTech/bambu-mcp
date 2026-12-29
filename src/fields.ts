@@ -4,8 +4,35 @@
 
 const VALUE = "value";
 
+/** A list of entries that are told apart by these ids. No tool shows an entry with any other id. */
+export type Ids = (id: number, parentId: number | null) => boolean;
+
+/** Every id an AMS unit can have: 0-3 for an AMS, 128-135 for an AMS HT. */
+export const UNIT_IDS: readonly number[] = [0, 1, 2, 3, 128, 129, 130, 131, 132, 133, 134, 135];
+
+/** The slots of an AMS unit. An AMS HT has a single one. */
+export function slotsOf(unitId: number): readonly number[] {
+  return unitId >= 128 ? [0] : [0, 1, 2, 3];
+}
+
+export const isUnitId: Ids = (id) => UNIT_IDS.includes(id);
+export const isSlotId: Ids = (id, unitId) => slotsOf(unitId ?? 0).includes(id);
+/** 0 is the right nozzle, 1 the left one. */
+export const isNozzleId: Ids = (id) => id === 0 || id === 1;
+/** 254 feeds the left nozzle, 255 the right one. */
+export const isExternalSpoolId: Ids = (id) => id === 254 || id === 255;
+
 /**
- * A single value, an object with named fields, or a list. A list marked "by id"
+ * An entry's id as a number: a whole number, or a text of only digits. Anything
+ * else (" ", "1e0", -1...) is null and never stands for a real part.
+ */
+export function idNumber(entry: { readonly id?: unknown }): number | null {
+  const id = typeof entry.id === "string" && /^\d+$/.test(entry.id) ? Number(entry.id) : entry.id;
+  return typeof id === "number" && Number.isInteger(id) && id >= 0 && id <= 255 ? id : null;
+}
+
+/**
+ * A single value, an object with named fields, or a list. A list with `ids`
  * describes separate parts of the printer. An update may name only the part that
  * changed, so its entries are merged on `id`. Every other list (such as the
  * error codes) is a complete statement of the current situation and is
@@ -13,7 +40,7 @@ const VALUE = "value";
  */
 export type Shape = typeof VALUE | ObjectShape | ListShape;
 export type ObjectShape = { readonly [name: string]: Shape };
-export type ListShape = readonly [entry: Shape, merge?: "by id"];
+export type ListShape = readonly [entry: Shape, ids?: Ids];
 
 const TRAY = {
   id: VALUE,
@@ -36,9 +63,9 @@ export const PRINT_FIELDS = {
         id: VALUE,
         info: VALUE,
         temp: VALUE,
-        tray: [TRAY, "by id"],
+        tray: [TRAY, isSlotId],
       },
-      "by id",
+      isUnitId,
     ],
     ams_exist_bits: VALUE,
     tray_exist_bits: VALUE,
@@ -50,8 +77,8 @@ export const PRINT_FIELDS = {
     bed: { info: { temp: VALUE } },
     ctc: { info: { temp: VALUE } },
     ext_tool: { mount: VALUE, type: VALUE },
-    extruder: { info: [{ id: VALUE, snow: VALUE, temp: VALUE }, "by id"], state: VALUE },
-    nozzle: { info: [{ diameter: VALUE, id: VALUE, type: VALUE }, "by id"] },
+    extruder: { info: [{ id: VALUE, snow: VALUE, temp: VALUE }, isNozzleId], state: VALUE },
+    nozzle: { info: [{ diameter: VALUE, id: VALUE, type: VALUE }, isNozzleId] },
   },
   fun: VALUE,
   gcode_file: VALUE,
@@ -72,7 +99,7 @@ export const PRINT_FIELDS = {
   stg_cur: VALUE,
   subtask_name: VALUE,
   total_layer_num: VALUE,
-  vir_slot: [TRAY, "by id"],
+  vir_slot: [TRAY, isExternalSpoolId],
   vt_tray: TRAY,
 } as const satisfies ObjectShape;
 

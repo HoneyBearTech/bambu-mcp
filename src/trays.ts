@@ -1,4 +1,4 @@
-import type { RawPrint, RawTray } from "./fields.js";
+import { idNumber, type RawPrint, type RawTray } from "./fields.js";
 import { isObject, type JsonObject } from "./json.js";
 
 // Whether an AMS slot holds a spool is reported in three ways, not always
@@ -24,25 +24,9 @@ export function hexBit(value: unknown, bit: number): boolean | null {
   return bits === null ? null : ((bits >> BigInt(bit)) & 1n) === 1n;
 }
 
-/** An entry's id as a number, or null when it can't be the id of a real part. */
-export function idNumber(entry: { readonly id?: unknown }): number | null {
-  const id = typeof entry.id === "string" && entry.id ? Number(entry.id) : entry.id;
-  return typeof id === "number" && Number.isInteger(id) && id >= 0 && id <= 255 ? id : null;
-}
-
 /** Is this AMS unit plugged in? Bits 0-3 are AMS units 0-3, bits 4-11 AMS HT units 128-135. */
 export function unitExists(existBits: unknown, unitId: number): boolean | null {
   return hexBit(existBits, unitId >= 128 ? 4 + (unitId - 128) : unitId);
-}
-
-/** Every id an AMS unit can have. */
-export const POSSIBLE_UNITS: readonly number[] = [
-  0, 1, 2, 3, 128, 129, 130, 131, 132, 133, 134, 135,
-];
-
-/** An AMS HT has a single slot. */
-export function slotsOf(unitId: number): readonly number[] {
-  return unitId >= 128 ? [0] : [0, 1, 2, 3];
 }
 
 /** Do the presence bits say there is a spool in this slot? */

@@ -11,7 +11,7 @@ import {
   MAX_STATUS_BYTES,
   mergeReport,
 } from "../src/merge.js";
-import { PRINT_FIELDS } from "../src/fields.js";
+import { isListShape, isObjectShape, PRINT_FIELDS, type Shape } from "../src/fields.js";
 import { cutShort, hasStatus, missingSections } from "../src/sections.js";
 import { parseAms, parseErrors, parseStatus, readErrors } from "../src/status.js";
 import { fixture } from "./support/fakePrinter.js";
@@ -248,25 +248,35 @@ describe("merging updates", () => {
     assert.deepEqual(parseAms(report).units, parseAms(full()).units);
   });
 
-  it("gives up whole fields when even the parts the tools read are too large, but never errors", () => {
-    const text = "é".repeat(250);
-    const tray = Array.from({ length: 256 }, (_, id) => ({
-      id,
-      tray_type: text,
-      tray_color: text,
-    }));
-    let report = mergeReport({}, { ...full(), hms: [alert] });
-    for (let id = 0; id < 12; id++) {
-      report = mergeReport(report, { ams: { ams: [{ id: String(id), tray }] } });
-      assert.ok(size(report) <= MAX_STATUS_BYTES);
-      assert.equal(parseErrors(report).length, 1);
-      assert.equal(readErrors(report).truncated, false);
-      assert.equal(parseStatus(report).nozzles.length, 2);
+  it("keeps everything the tools read when it is as large as it can be", () => {
+    // Takes the most room of all characters: six bytes each.
+    const text = "\u0000".repeat(300);
+    const largest = (shape: Shape): unknown => {
+      if (isObjectShape(shape)) {
+        return Object.fromEntries(
+          Object.entries(shape).map(([name, child]) => [name, largest(child)]),
+        );
+      }
+      if (!isListShape(shape)) return text;
+      const [entryShape, ids] = shape;
+      const entry = largest(entryShape) as object;
+      return Array.from({ length: 256 }, (_, id) => (ids ? { ...entry, id } : entry));
+    };
+    let report = {};
+    for (const [name, shape] of Object.entries(PRINT_FIELDS)) {
+      report = mergeReport(report, { [name]: largest(shape) });
     }
-    assert.ok(cuts(report).includes("AMS"));
-    // Errors that are too large themselves are cut, and marked.
+    // More than fits, but of nothing that is read.
+    report = mergeReport(report, { stage: { junk: "x".repeat(MAX_STATUS_BYTES) } });
+    assert.ok(size(report) <= MAX_STATUS_BYTES, `${size(report)} bytes`);
+    assert.deepEqual(Object.keys(report).sort(), Object.keys(PRINT_FIELDS).sort());
+    const { ams, hms, device } = report as any;
+    assert.deepEqual([ams.ams.length, hms.length, device.extruder.info.length], [12, 256, 2]);
+  });
+
+  it("cuts the error list last, and says so", () => {
     const huge = Array.from({ length: 256 }, () => ({ ...alert, x: "x".repeat(10_000) }));
-    report = mergeReport(report, { hms: huge });
+    const report = mergeReport({}, { ...full(), hms: huge });
     assert.ok(size(report) <= MAX_STATUS_BYTES);
     assert.equal(parseErrors(report).length, 256);
     assert.equal(readErrors(report).truncated, true);
@@ -282,10 +292,12 @@ describe("merging updates", () => {
     let report = {};
     const before = heap();
     for (let round = 0; round < 48; round++) {
+      // The 4 slots of 4 units, and the only slot of 8 AMS HT units.
       const slot = round % 24;
-      const tray = [{ id: slot % 4, tray_sub_brands: `${round}${"x".repeat(900_000)}` }];
+      const [unit, id] = slot < 16 ? [slot >> 2, slot % 4] : [128 + slot - 16, 0];
+      const tray = [{ id, tray_sub_brands: `${round}${"x".repeat(900_000)}` }];
       // Parsed from text, as messages are.
-      const message = JSON.stringify({ ams: { ams: [{ id: 128 + (slot >> 2), tray }] } });
+      const message = JSON.stringify({ ams: { ams: [{ id: unit, tray }] } });
       report = mergeReport(report, JSON.parse(message));
     }
     // Whatever was still whole is cut too, so all that is left is small.
@@ -371,26 +383,6 @@ describe("merging updates", () => {
       assert.ok(isCut(cut, section));
       assert.ok(isCut(send(cut, { device: rest }), section), "the tool head wasn't sent");
       assert.ok(!isCut(send(cut, { device }), section));
-
-      // A whole block that was dropped, because even what the tools read of it was too large.
-      const text = "é".repeat(250);
-      const info = Array.from({ length: 256 }, (_, id) => ({ id, type: text, diameter: text }));
-      const extruder = { state: 2, info: info.map(({ id }) => ({ id, temp: text, snow: text })) };
-      const tray = Array.from({ length: 6 }, (_, id) => ({
-        id,
-        tray_type: text,
-        tray_color: text,
-      }));
-      const ams = {
-        ams: Array.from({ length: 256 }, (_, id) => ({ id, humidity: text, tray })),
-      };
-      const dropped = send({}, { device: { ...device, nozzle: { info }, extruder } }, { ams });
-      assert.ok(!("device" in dropped) && "ams" in dropped);
-      const nozzles = send(dropped, {
-        device: { extruder: device.extruder, nozzle: device.nozzle },
-      });
-      assert.equal(parseStatus(nozzles).nozzles.length, 2);
-      assert.ok(isCut(nozzles, section), "nothing about the bed or the tool head yet");
     });
 
     it("tells the print error from the list of alerts", () => {
@@ -418,14 +410,82 @@ describe("merging updates", () => {
       assert.ok(!isCut(send(only, { ams: { ams_exist_bits: "2" } }), "AMS"));
     });
 
-    it("stays so when more was lost than can be remembered", () => {
-      const units = Array.from({ length: 256 }, (_, id) => ({
-        id,
-        tray: [...names(256), ...Array.from({ length: 30 }, (_, slot) => ({ id: slot, state: 1 }))],
-      }));
-      const cut = send({}, { ams: { ams: units } });
-      assert.ok(isCut(send(cut, full()), "AMS"));
+    it("ends with full reports, however odd the list was that was cut", () => {
+      const { device, ams, vir_slot } = full();
+      const [right, left] = device.nozzle.info;
+      const same = Array.from({ length: 254 }, () => right);
+      for (const [name, odd] of [
+        [
+          "nozzles and tool head",
+          { device: { nozzle: { info: [...same, left, left, { id: 2 }] } } },
+        ],
+        ["nozzles and tool head", { device: { extruder: { info: names(300, 2) } } }],
+        ["AMS", { ams: { ams: [...names(256), { id: 5, tray: [{ id: 0 }] }] } }],
+        ["AMS", { ams: { ams: [{ id: 128, tray: [...names(256), { id: 3, state: 1 }] }] } }],
+        ["AMS", { vir_slot: [...names(256), { id: 7 }, { id: " " }] }],
+      ] as const) {
+        for (const start of [{}, full()]) {
+          const cut = send({}, start, odd);
+          assert.ok(isCut(cut, name), JSON.stringify(odd).slice(-60));
+          assert.ok(isCut(send(cut, { mc_percent: 7 }), name), "nothing about it was sent");
+          // With an AMS HT whose presence bits must not be mistaken for those of others.
+          const ht = { id: "128", info: "2004", tray: [{ ...ams.ams[0].tray[0], id: "0" }] };
+          const units = { ams_exist_bits: "f3", tray_exist_bits: "f00ff", ams: [...ams.ams, ht] };
+          const after = send(cut, { ...full(), ams: units });
+          assert.deepEqual(cuts(after), []);
+          assert.equal(parseStatus(after).nozzles[1]!.type, "HS01");
+          assert.equal(parseAms(after).externalSpools.length, vir_slot.length);
+        }
+      }
     });
+  });
+
+  it("never takes an unreadable id for a real part", () => {
+    for (const id of [
+      " ",
+      "",
+      "\t",
+      "0x0",
+      "0e0",
+      "0.0",
+      "+0",
+      "-0",
+      " 0",
+      -1,
+      0.5,
+      null,
+      true,
+      [0],
+      {},
+    ]) {
+      const about = JSON.stringify(id);
+      const odd = {
+        device: {
+          extruder: { info: [{ id, temp: 222 }] },
+          nozzle: { info: [{ id, type: "odd" }] },
+        },
+        ams: {
+          ams: [
+            { id, temp: "99", tray: [] },
+            { id: "1", tray: [{ id, tray_type: "odd" }] },
+          ],
+        },
+        vir_slot: [{ id, tray_type: "odd" }],
+      } as any;
+      const after = mergeReport(full(), odd);
+      assert.deepEqual(parseStatus(after), parseStatus(full()), about);
+      assert.deepEqual(parseAms(after), parseAms(full()), about);
+      assert.deepEqual(missingSections(after), [], about);
+      // The parser agrees, also without the merge.
+      assert.deepEqual(parseStatus({ device: odd.device }).nozzles, [], about);
+      assert.deepEqual(parseAms({ ams: { ams: [odd.ams.ams[0]] } }).units, [], about);
+      const later = mergeReport(after, { device: { extruder: { info: [{ id: 0, snow: 259 }] } } });
+      assert.equal(parseStatus(later).nozzles[0]!.temperature!.currentC, 245, about);
+    }
+    const padded = mergeReport(full(), {
+      device: { extruder: { info: [{ id: "00", temp: 222 }] } },
+    });
+    assert.equal(parseStatus(padded).nozzles[0]!.temperature!.currentC, 222);
   });
 
   it("knows whether the error list was really cut", () => {
@@ -526,7 +586,7 @@ describe("merging updates", () => {
     let report = mergeReport({}, { hms: units(0), ams: { ams: units(0) } }) as any;
     report = mergeReport(report, { ams: { ams: units(5_000) } });
     assert.equal(report.hms.length, MAX_LIST_LENGTH);
-    assert.equal(report.ams.ams.length, MAX_LIST_LENGTH);
+    assert.equal(report.ams.ams.length, 12, "as many as an H2D can have");
   });
 
   it("adds new units, and drops unplugged ones", () => {

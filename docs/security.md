@@ -20,14 +20,13 @@
   are ignored and logged without their content. If more than 2 MB arrives without completing a message, the
   server hangs up.
 - **What it keeps is limited, and it says when something is missing.** Main fields that no tool reads aren't
-  kept. Lists are cut at 256 entries and objects at 512 fields; the fields the tools read come first, at every
-  level. At most 2 MB of status is kept. When more arrives, the server first drops details that no tool reads and
-  cuts texts longer than 256 characters, then drops whole parts of the status, starting with the one that holds the
-  most older data. It never drops the error list, though a list that is far too large is cut. What it leaves
-  out is counted in the log. If it came from the errors, the AMS or the nozzles and tool head, the answers say
-  that there may be more, until the printer has sent that same list or field in full again. If too many
-  separate things were lost to remember each one, they say so until the server reconnects. Errors are then "at
-  least" a number or unknown, never "none".
+  kept, and neither are list entries for parts an H2D can't have (such as a third nozzle, or a part with an
+  unreadable number). Lists are cut at 256 entries and objects at 512 fields; the fields the tools read come first,
+  at every level. At most 2 MB of status is kept. When more arrives, the server drops details that no
+  tool reads and cuts texts longer than 256 characters, in the error list last of all.
+  What it leaves out is counted in the log. If it came from the errors, the AMS or the nozzles and tool head, the
+  answers say that there may be more, until the printer has sent that same list or field in full again. Errors
+  are then "at least" a number or unknown, never "none".
 - **Empty messages don't pass for news.** A report only counts as recent when it holds at least one actual value
   about the printer's status.
 - **Connection slots.** The server connects on first use, disconnects properly when the chat app closes, and

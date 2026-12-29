@@ -1,4 +1,5 @@
 import {
+  type Ids,
   isListShape,
   isObjectShape,
   type ObjectShape,
@@ -6,9 +7,18 @@ import {
   type Shape,
 } from "./fields.js";
 import { isObject, type JsonObject } from "./json.js";
-import { entryIn, fieldIn, Losses, type Place, topLevel, unreadIn, wholeListIn } from "./losses.js";
+import {
+  entryIn,
+  fieldIn,
+  Losses,
+  type Place,
+  shownId,
+  topLevel,
+  unreadIn,
+  wholeListIn,
+} from "./losses.js";
 import { ERROR_FIELDS, noteCuts, stillLost } from "./sections.js";
-import { idNumber, settleAms } from "./trays.js";
+import { settleAms } from "./trays.js";
 
 // Real reports are about 7 levels deep, with around 100 fields, lists of a few
 // dozen entries and 20 kB in all. The limits only stop a broken or hostile
@@ -26,44 +36,38 @@ function checkDepth(value: unknown, depth: number): void {
   for (const child of Object.values(value)) checkDepth(child, depth + 1);
 }
 
-/** Entries' ids are sometimes numbers and sometimes strings: 0, "0" and "00" are the same entry. */
-function idOf(entry: unknown): string | undefined {
-  if (!isObject(entry)) return undefined;
-  const id = idNumber(entry) ?? entry.id;
-  return typeof id === "string" || typeof id === "number" ? String(id) : undefined;
-}
-
+/**
+ * Entries with an id that no tool shows aren't kept: they could only crowd out
+ * the real ones. Ids are sometimes numbers and sometimes strings: 0, "0" and "00" are the same.
+ */
 function mergeListById(
   previous: unknown[],
   update: unknown[],
   shape: Shape,
+  ids: Ids,
   place: Place,
   losses: Losses,
 ): unknown[] {
   // A Map keeps the order in which the entries first appeared.
-  const byId = new Map<string, JsonObject>();
+  const byId = new Map<number, JsonObject>();
   for (const entry of previous) {
-    const id = idOf(entry);
-    if (id !== undefined && isObject(entry)) byId.set(id, entry);
+    const id = shownId(entry, ids, place);
+    if (id !== null && isObject(entry)) byId.set(id, entry);
   }
-  const unusable = entryIn(place, undefined);
-  const paths = (list: unknown[]) => new Set(list.map((entry) => entryIn(place, entry).path));
   losses.restated(
-    unusable,
-    () => [...paths(previous)].filter((name) => name !== unusable.path),
-    () => paths(update),
+    entryIn(place, null),
+    () => [...byId.keys()].map(String),
+    () => new Set(update.map((entry) => String(shownId(entry, ids, place)))),
   );
-  const lose = (entry: unknown) => {
-    losses.dropped += 1;
-    losses.addAll(entry, shape, entryIn(place, entry));
-  };
   for (const entry of update.slice(0, MAX_LIST_LENGTH)) {
-    const id = idOf(entry);
-    if (id === undefined || !isObject(entry)) continue;
-    if (!byId.has(id) && byId.size >= MAX_LIST_LENGTH) lose(entry);
-    else byId.set(id, mergeObject(byId.get(id) ?? {}, entry, shape, entryIn(place, entry), losses));
+    const id = shownId(entry, ids, place);
+    if (id === null || !isObject(entry)) continue;
+    byId.set(id, mergeObject(byId.get(id) ?? {}, entry, shape, entryIn(place, id), losses));
   }
-  for (const entry of update.slice(MAX_LIST_LENGTH)) lose(entry);
+  for (const entry of update.slice(MAX_LIST_LENGTH)) {
+    losses.dropped += 1;
+    losses.addAll(entry, shape, entryIn(place, shownId(entry, ids, place)));
+  }
   return [...byId.values()];
 }
 
@@ -80,9 +84,10 @@ function mergeValue(
     return mergeObject(isObject(existing) ? existing : {}, value, shape, place, losses);
   }
   if (!Array.isArray(value)) return value;
-  const [entryShape, merge] = isListShape(shape) ? shape : [];
-  if (entryShape && merge === "by id") {
-    return mergeListById(Array.isArray(existing) ? existing : [], value, entryShape, place, losses);
+  const [entryShape, ids] = isListShape(shape) ? shape : [];
+  if (entryShape && ids) {
+    const held = Array.isArray(existing) ? existing : [];
+    return mergeListById(held, value, entryShape, ids, place, losses);
   }
   const inside = wholeListIn(place);
   if (value.length > MAX_LIST_LENGTH) {
@@ -152,9 +157,10 @@ function startOf(text: string): string {
 /** Only what the tools read of a value, with long texts cut. */
 function compact(value: unknown, shape: Shape, place: Place, losses: Losses): unknown {
   if (Array.isArray(value) && isListShape(shape)) {
+    const [entryShape, ids] = shape;
     return value.map((entry) => {
-      const inside = shape[1] === "by id" ? entryIn(place, entry) : wholeListIn(place);
-      return compact(entry, shape[0], inside, losses);
+      const inside = ids ? entryIn(place, shownId(entry, ids, place)) : wholeListIn(place);
+      return compact(entry, entryShape, inside, losses);
     });
   }
   if (isObject(value) && isObjectShape(shape)) {
@@ -188,55 +194,28 @@ function sizeOf(name: string, value: unknown): number {
 }
 
 /**
- * Makes a status that is too large fit, giving up the least useful data first:
- * what no tool reads, then whole fields, starting with the one that holds the most
- * older data. The errors are never given up. Once compacted, they and the
- * single values always fit.
+ * Makes a status that is too large fit, by giving up what no tool reads and the
+ * ends of long texts: the largest fields first, and the errors only if that isn't
+ * enough. That always is: there are under 1,000 values that the tools read, of
+ * at most 256 characters each.
  */
-function fit(
-  report: JsonObject,
-  update: JsonObject,
-  shape: ObjectShape,
-  losses: Losses,
-): JsonObject {
-  const sizes = new Map(Object.entries(report).map(([name, value]) => [name, sizeOf(name, value)]));
-  let total = [...sizes.values()].reduce((sum, size) => sum + size, 0);
+function fit(report: JsonObject, shape: ObjectShape, losses: Losses): JsonObject {
+  const fields = Object.entries(report).map(([name, value]) => ({
+    name,
+    size: sizeOf(name, value),
+  }));
+  let total = fields.reduce((sum, { size }) => sum + size, 0);
   if (total <= MAX_STATUS_BYTES) return report;
 
   const result = { ...report };
-  const largestFirst = (names: string[]) =>
-    names.sort((a, b) => (sizes.get(b) ?? 0) - (sizes.get(a) ?? 0));
-  const resize = (name: string, size: number) => {
-    total += size - (sizes.get(name) ?? 0);
-    sizes.set(name, size);
-  };
-
-  const others = Object.keys(result).filter((name) => !ERROR_FIELDS.has(name));
-  const errors = Object.keys(result).filter((name) => ERROR_FIELDS.has(name));
-  for (const name of [...largestFirst(others), ...errors]) {
-    if (total <= MAX_STATUS_BYTES) return result;
+  const isError = (name: string) => Number(ERROR_FIELDS.has(name));
+  fields.sort((a, b) => isError(a.name) - isError(b.name) || b.size - a.size);
+  for (const { name, size } of fields) {
     const fieldShape = shape[name];
     if (!fieldShape) continue;
-    losses.startField(name);
     result[name] = compact(result[name], fieldShape, topLevel(name), losses);
-    resize(name, sizeOf(name, result[name]));
-  }
-
-  // Not simply what isn't in this update: a field that grew over many updates is
-  // the problem even when this one adds to it.
-  const cached = (name: string) =>
-    (sizes.get(name) ?? 0) - (Object.hasOwn(update, name) ? sizeOf(name, update[name]) : 0);
-  const structured = others
-    .filter((name) => typeof result[name] === "object")
-    .map((name) => ({ name, cachedBytes: cached(name) }))
-    .sort((a, b) => b.cachedBytes - a.cachedBytes);
-  for (const { name } of structured) {
-    if (total <= MAX_STATUS_BYTES) return result;
-    losses.dropped += 1;
-    losses.startField(name);
-    losses.addAll(result[name], shape[name], topLevel(name));
-    delete result[name];
-    resize(name, 0);
+    total += sizeOf(name, result[name]) - size;
+    if (total <= MAX_STATUS_BYTES) break;
   }
   return result;
 }
@@ -259,10 +238,9 @@ export function mergeReport(
   for (const name of Object.keys(merged)) if (!Object.hasOwn(shape, name)) delete merged[name];
   for (const [name, value] of Object.entries(update)) {
     if (!Object.hasOwn(shape, name)) continue;
-    losses.startField(name);
     merged[name] = mergeValue(merged[name], value, shape[name], topLevel(name), losses);
   }
-  const result = fit(settleAms(merged, update), update, shape, losses);
+  const result = fit(settleAms(merged, update), shape, losses);
   if (losses.dropped > 0) onDrop(losses.dropped);
   return noteCuts(result, update, losses.paths);
 }

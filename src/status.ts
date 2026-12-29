@@ -1,4 +1,12 @@
-import type { RawInfo, RawPrint, RawTray } from "./fields.js";
+import {
+  idNumber,
+  isExternalSpoolId,
+  isSlotId,
+  isUnitId,
+  type RawInfo,
+  type RawPrint,
+  type RawTray,
+} from "./fields.js";
 import { isObject, type JsonObject } from "./json.js";
 import { cutShort } from "./sections.js";
 import { STAGES } from "./stages.js";
@@ -99,10 +107,10 @@ function parseNozzles(print: RawPrint): Nozzle[] {
 
   const nozzles: Nozzle[] = [];
   for (const extruder of objects(print.device?.extruder?.info)) {
-    const id = whole(extruder.id);
+    const id = idNumber(extruder);
     const side = id === null ? undefined : SIDES[id];
     if (id === null || !side || nozzles.some((nozzle) => nozzle.side === side)) continue;
-    const hotend = hotends.find((entry) => whole(entry.id) === id);
+    const hotend = hotends.find((entry) => idNumber(entry) === id);
     nozzles.push({
       side,
       temperature: unpackTemperature(extruder.temp),
@@ -278,8 +286,8 @@ function parseUnit(unit: RawUnit, id: number, trayBits: unknown): AmsUnit {
 
   const slots: AmsSlot[] = [];
   for (const tray of objects(unit.tray)) {
-    const slot = whole(tray.id);
-    if (slot === null || slot > 3) continue;
+    const slot = idNumber(tray);
+    if (slot === null || !isSlotId(slot, id)) continue;
     const spool = parseSpool(tray);
     const present = hasSpool(tray, trayBits, id, slot);
     slots.push({ slot: slot + 1, empty: !present, spool: present ? spool : null });
@@ -300,8 +308,8 @@ export function parseAms(report: JsonObject): AmsStatus {
   const print: RawPrint = report;
   const units: AmsUnit[] = [];
   for (const unit of objects(print.ams?.ams)) {
-    const id = whole(unit.id);
-    if (id === null || id > 253) continue;
+    const id = idNumber(unit);
+    if (id === null || !isUnitId(id, null)) continue;
     if (unitExists(print.ams?.ams_exist_bits, id) === false) continue;
     units.push(parseUnit(unit, id, print.ams?.tray_exist_bits));
   }
@@ -310,8 +318,8 @@ export function parseAms(report: JsonObject): AmsStatus {
   const externals = slots.length > 0 ? slots : objects(print.vt_tray ? [print.vt_tray] : []);
   const externalSpools: AmsStatus["externalSpools"] = [];
   for (const tray of externals) {
-    const id = whole(tray.id);
-    if (id !== 254 && id !== 255) continue;
+    const id = idNumber(tray);
+    if (id === null || !isExternalSpoolId(id, null)) continue;
     const spool = parseSpool(tray);
     externalSpools.push({
       id,
