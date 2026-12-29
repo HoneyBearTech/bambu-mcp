@@ -29,5 +29,8 @@ All notable changes to bambu-mcp are documented here. The format follows
   errors. `get_printer_errors` lists them under `notShownOnPrinter`, `get_printer_status` counts them in
   `errorsNotShownOnPrinter`, and `npm run check-printer` prints them on a line of their own. The list of codes is
   bundled.
-- `npm run check-printer -- --raw-errors`, which also prints the printer's raw error and print-state fields, without
-  the access code, serial number, printer address, job name or file name.
+- `npm run check-printer -- --raw-errors`, which also prints the printer's raw error and print-state fields. It shows
+  only numbers and short words, and replaces every other text and any that contains the access code, serial number,
+  printer address, or a job or file name.
+- Numbers in the printer's messages are never rounded to another: one that can't be read exactly, such as `1e-400`,
+  counts as unreadable instead of as 0.

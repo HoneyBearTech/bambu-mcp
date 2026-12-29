@@ -57,6 +57,7 @@ its screen. These don't count as active errors, but they are never silently left
 
 - `get_printer_errors` lists only active errors under `errors`, and the other codes under `notShownOnPrinter`.
 - `get_printer_status` counts only active errors in `activeErrors`, and the others in `errorsNotShownOnPrinter`.
+  When the error list couldn't be read completely, that says "at least" a number.
 - `npm run check-printer` prints them on a separate line, "Not shown on the printer".
 
 The [list of these codes](src/unpublishedCodes.ts) is part of this repository: nothing is looked up online. A code
@@ -110,10 +111,20 @@ If the errors it lists don't match the printer's screen, this shows what the pri
 npm run check-printer -- --raw-errors
 ```
 
-It adds the printer's raw error and print-state fields to the summary, and leaves out the job name. The access
-code, serial number, printer address, job name and file name are replaced with `[hidden]`; a very short job name can
-hide parts of other values too. **Look the output over before you post it anywhere**: a future firmware could put
-other personal details in these fields.
+It adds the printer's raw error and print-state fields to the summary, as JSON, and leaves out the job line.
+
+- **Shown as sent:** numbers, `true`, `false` and `null`, and texts that are only digits, hex digits or one short
+  word (at most 24 letters, digits and `_ . : -`).
+- **Replaced**, for example by `[text, 37 characters]`: every other text from the printer, also in the summary (such
+  as a filament name with a space in it), and any text that contains your access code, serial number, printer
+  address, or a job or file name. Field names follow the same rules. A number that contains the access code or
+  serial number is replaced too.
+- Private values shorter than 4 characters aren't looked for, so a job named "0" doesn't hide everything.
+- If the printer sent more job and file names than the tool keeps, every text that isn't a number is replaced, and
+  the output says so.
+
+**Look the output over before you post it anywhere.** A single short word that isn't one of those names, such as
+part of a job name, is shown.
 
 ### 4. Add it to your chat app
 

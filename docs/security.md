@@ -34,11 +34,23 @@
 - **The raw error diagnostic is off unless you ask for it.** Only `npm run check-printer -- --raw-errors` keeps
   the printer's error and print-state fields as they were sent: `hms` with every field of its entries,
   `print_error`, `mc_print_error_code`, `err`, `err2`, `fail_reason` and `gcode_state`. It holds the latest value
-  of each until it exits, along with the job names, file names and printer address it saw, which it uses only to
-  remove them. The limits on a message's size and depth still apply; the limits on lists and texts don't apply to
-  these fields. It prints the fields after the summary, without the job name, and replaces the access code, serial
-  number, printer address, job name and file name with `[hidden]` in the summary, the raw fields and its own error
-  message. It sends the printer nothing new, and the server that the chat app starts never does any of this.
+  of each until it exits. The limits on a message's size and depth still apply; the limits on lists and texts don't
+  apply to these fields. It sends the printer nothing new, and the server that the chat app starts always has it
+  switched off.
+- **The diagnostic shows only what is known to be harmless.** Numbers, `true`, `false` and `null` are shown as
+  sent, except a number that contains the access code or serial number. A text from the printer is shown only if it
+  is all digits, all hex digits, or a word of at most 24 characters (`A-Z a-z 0-9 _ . : -`), and only if it doesn't
+  contain the access code, the serial number, the printer's address (as configured, and the one it stands for), or a
+  job or file name (also without its folder and extension). Upper and lower case and look-alike forms of the same
+  letter count as the same. Every other text is replaced by its length, such as `[text, 37 characters]`, in the raw
+  fields, in the names of fields inside them, and in the summary, which leaves out the job name. The tool's own words
+  and the model name "Bambu Lab H2D" aren't checked. The raw fields are always printed as valid JSON. An unexpected
+  error isn't quoted.
+- **The names to check against are limited too.** The diagnostic keeps at most 32 job and file names of at most 1 KB
+  each. When there were more, or one is longer or isn't a text or number, it replaces every text that isn't a number
+  for the rest of the run, and says so.
+- **Numbers are never rounded to another.** A number that can't be read exactly, such as `196618.00000000001` or
+  `1e-400`, counts as unreadable for a code, a flag or any other whole number.
 - **Empty messages don't pass for news.** A report only counts as recent when it holds at least one actual value
   about the printer's status.
 - **Connection slots.** The server connects on first use, disconnects properly when the chat app closes, and
@@ -53,9 +65,9 @@
   to its answers.
 - **Text from the printer.** Job and filament names are written by whoever made the file. Control characters
   are removed and long names are cut, but the words themselves reach the chat app.
-- **Unexpected details in the raw error diagnostic.** `--raw-errors` removes only the values named above. A
-  future firmware could put something else that is personal in an error field, so look the output over before you
-  post it.
+- **Short words and numbers in the raw error diagnostic.** `--raw-errors` can't tell what a single short word or a
+  number means. Part of a job name, a private value shorter than 4 characters, or something personal that a future
+  firmware puts there can still be shown, so look the output over before you post it.
 - **Other people on your network.** Anyone with the access code can connect to the printer without this server.
 - **The printer itself**, its firmware, and Bambu's cloud.
 
