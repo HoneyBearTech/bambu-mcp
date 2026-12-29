@@ -236,10 +236,10 @@ describe("the server, started as a chat app does", () => {
     assert.equal(now.activeErrors, "at least 1");
     assert.match(now.activeErrorsNote, /there may be more errors/);
     assert.equal(now.nozzles.length, 2);
-    assert.match(now.nozzlesNote, /part of it was left out/);
+    assert.match(now.nozzlesNote, /was left out/);
     const ams = read(await server.callTool("get_ams_status"));
     assert.equal(ams.units.length, 2);
-    assert.match(ams.message, /part of it was left out/);
+    assert.match(ams.message, /was left out/);
     const errors = read(await server.callTool("get_printer_errors"));
     assert.equal(errors.errors.length, 1);
     assert.match(errors.message, /there may be more errors/);
@@ -255,6 +255,16 @@ describe("the server, started as a chat app does", () => {
     const none = read(await other.callTool("get_printer_errors"));
     assert.equal(none.errors, null);
     assert.match(none.message, /isn't known whether there are errors/);
+
+    // Nor is an alert with a code that can't be right.
+    const wrong = fixture("h2d").pushall;
+    wrong.print.hms = [{ attr: 50331904, code: "9".repeat(300) }];
+    const third = startServer(SERVER, printerSettings(await printerWith(wrong)));
+    await third.initialize();
+    const count = read(await third.callTool("get_printer_status"));
+    assert.equal(count.activeErrors, null);
+    assert.match(count.activeErrorsNote, /couldn't be read, so it isn't known/);
+    assert.equal(read(await third.callTool("get_printer_errors")).errors, null);
   });
 
   it("never shows the access code when the printer refuses it", async () => {

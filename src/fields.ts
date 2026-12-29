@@ -5,7 +5,11 @@ import type { Kind } from "./values.js";
 // the merge keeps nothing else.
 
 const TEXT = "text";
+const WORD = "word";
 const NUMBER = "number";
+const WHOLE = "whole";
+const UINT16 = "uint16";
+const UINT32 = "uint32";
 const BITS = "bits";
 const TAG = "tag";
 const ID = "id";
@@ -44,8 +48,8 @@ const TRAY = {
   remain: NUMBER,
   state: NUMBER,
   tag_uid: TAG,
-  tray_color: TEXT,
-  tray_info_idx: TEXT,
+  tray_color: WORD,
+  tray_info_idx: WORD,
   tray_sub_brands: TEXT,
   tray_type: TEXT,
 } as const satisfies ObjectShape;
@@ -55,8 +59,8 @@ export const PRINT_FIELDS = {
   ams: {
     ams: [
       {
-        humidity: NUMBER,
-        humidity_raw: NUMBER,
+        humidity: WHOLE,
+        humidity_raw: WHOLE,
         id: ID,
         info: BITS,
         temp: NUMBER,
@@ -71,38 +75,38 @@ export const PRINT_FIELDS = {
   bed_temper: NUMBER,
   chamber_temper: NUMBER,
   device: {
-    bed: { info: { temp: NUMBER } },
-    ctc: { info: { temp: NUMBER } },
-    ext_tool: { mount: NUMBER, type: TEXT },
-    extruder: { info: [{ id: ID, snow: NUMBER, temp: NUMBER }, isNozzleId], state: NUMBER },
-    nozzle: { info: [{ diameter: NUMBER, id: ID, type: TEXT }, isNozzleId] },
+    bed: { info: { temp: UINT32 } },
+    ctc: { info: { temp: UINT32 } },
+    ext_tool: { mount: WHOLE, type: WORD },
+    extruder: { info: [{ id: ID, snow: UINT16, temp: UINT32 }, isNozzleId], state: WHOLE },
+    nozzle: { info: [{ diameter: NUMBER, id: ID, type: WORD }, isNozzleId] },
   },
   fun: BITS,
   gcode_file: TEXT,
-  gcode_state: TEXT,
-  hms: [{ attr: NUMBER, code: NUMBER }],
-  layer_num: NUMBER,
-  mc_percent: NUMBER,
+  gcode_state: WORD,
+  hms: [{ attr: UINT32, code: UINT32 }],
+  layer_num: WHOLE,
+  mc_percent: WHOLE,
   mc_print_stage: NUMBER,
-  mc_remaining_time: NUMBER,
+  mc_remaining_time: WHOLE,
   nozzle_diameter: NUMBER,
   nozzle_target_temper: NUMBER,
   nozzle_temper: NUMBER,
-  nozzle_type: TEXT,
-  print_error: NUMBER,
-  spd_lvl: NUMBER,
+  nozzle_type: WORD,
+  print_error: UINT32,
+  spd_lvl: WHOLE,
   stage: { _id: NUMBER },
   stat: BITS,
   stg_cur: NUMBER,
   subtask_name: TEXT,
-  total_layer_num: NUMBER,
+  total_layer_num: WHOLE,
   vir_slot: [TRAY, isExternalSpoolId],
   vt_tray: TRAY,
 } as const satisfies ObjectShape;
 
 /** The `info` reply with the firmware versions. */
 export const INFO_FIELDS = {
-  module: [{ name: TEXT, product_name: TEXT, sw_ver: TEXT }],
+  module: [{ name: WORD, product_name: TEXT, sw_ver: WORD }],
 } as const satisfies ObjectShape;
 
 /**

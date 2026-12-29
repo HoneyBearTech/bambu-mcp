@@ -158,7 +158,7 @@ export function noteCuts(
  */
 export function missingSections(print: JsonObject): Section[] {
   const missing: Section[] = [];
-  if (!isReported(print.gcode_state) || !isReported(print.mc_percent)) missing.push("job status");
+  if (!isReported(print.gcode_state) || print.mc_percent === undefined) missing.push("job status");
   if (!Array.isArray(print.hms)) missing.push("error list");
   if (!hasAms(print)) missing.push("AMS");
   if (!hasNozzles(print)) missing.push("nozzles and tool head");

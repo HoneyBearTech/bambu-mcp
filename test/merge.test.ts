@@ -12,7 +12,7 @@ import {
   PRINT_FIELDS,
   type Shape,
 } from "../src/fields.js";
-import { cutShort, hasStatus, missingSections } from "../src/sections.js";
+import { cutShort, hasStatus, missingSections, SECTION_OF } from "../src/sections.js";
 import { parseAms, parseErrors, parseInfo, parseStatus, readErrors } from "../src/status.js";
 import { MAX_KEPT_TEXT } from "../src/values.js";
 import { fixture } from "./support/fakePrinter.js";
@@ -505,6 +505,56 @@ describe("merging updates", () => {
       return count;
     };
 
+    it("is unknown when it can't be right, long or not", () => {
+      const limits: Record<string, number> = {
+        whole: Number.MAX_SAFE_INTEGER,
+        uint16: 0xffff,
+        uint32: 0xffffffff,
+      };
+      const base = { ...full(), hms: [alert], print_error: 0 };
+      base.vt_tray = { ...base.ams.ams[0].tray[0], id: "254" };
+      let count = 0;
+      for (const { path, kind } of leaves(PRINT_FIELDS)) {
+        const limit = limits[kind];
+        if (limit === undefined) continue;
+        count += 1;
+        const change = (value: unknown) => {
+          const changed = structuredClone(base);
+          path.slice(0, -1).reduce((parent: any, name) => parent[name], changed)[path.at(-1)!] =
+            value;
+          return mergeReport({}, changed);
+        };
+        const kept = (report: any) => path.reduce((parent: any, name) => parent[name], report);
+        const section = SECTION_OF.get(path[0]!);
+        const wrong = [
+          limit + 1,
+          `${limit + 1}`,
+          -1,
+          "-1",
+          1.5,
+          "odd",
+          "9".repeat(300),
+          "x".repeat(300),
+        ];
+        for (const value of [...wrong, 1e300, Number.POSITIVE_INFINITY]) {
+          const report = change(value);
+          assert.equal(kept(report), null, `${path.join(".")}: ${value}`);
+          assert.deepEqual(cuts(report), section ? [section] : [], `${path.join(".")}: ${value}`);
+        }
+        for (const value of [limit, `${limit}`, 0, "0".repeat(300) + limit]) {
+          const report = change(value);
+          assert.equal(Number(kept(report)), Number(value));
+          assert.deepEqual(cuts(report), [], `${path.join(".")}: ${value}`);
+        }
+      }
+      assert.equal(count, 16);
+      for (const value of ["xyz", "f".repeat(33), "f".repeat(300)]) {
+        const report = mergeReport({}, { ams: { ...base.ams, ams_exist_bits: value } }) as any;
+        assert.equal(report.ams.ams_exist_bits, null);
+        assert.deepEqual(cuts(report), ["AMS"]);
+      }
+    });
+
     it("reads the same from every field as the parser does from the original", () => {
       const all = {
         ...full(),
@@ -523,7 +573,7 @@ describe("merging updates", () => {
           const merged = mergeReport({}, changed);
           assert.deepEqual(parseStatus(merged), parseStatus(changed), about);
           assert.deepEqual(parseAms(merged), parseAms(changed), about);
-          assert.deepEqual(parseErrors(merged), parseErrors(changed), about);
+          assert.deepEqual(readErrors(merged), readErrors(changed), about);
           assert.deepEqual(parseInfo(merged, undefined), parseInfo(changed, undefined), about);
           assert.ok(size(merged) < 10_000, about);
         }),
@@ -536,6 +586,62 @@ describe("merging updates", () => {
       });
       assert.equal(fields, 3);
     });
+  });
+
+  it("never passes an unreadable error for no error", () => {
+    const odd = ["9".repeat(300), 2 ** 32, "4294967296", -1, 1.5, "odd", "", null, true, {}, []];
+    const isUnknown = (update: object, faults = 0) => {
+      for (const report of [mergeReport(full(), update as any), { ...full(), ...update }]) {
+        const errors = readErrors(report);
+        assert.equal(errors.truncated, true, JSON.stringify(update).slice(0, 80));
+        assert.equal(errors.faults.length, faults);
+      }
+    };
+    for (const value of odd) {
+      isUnknown({ hms: [{ attr: 50331904, code: value }] });
+      isUnknown({ hms: [{ attr: value, code: 65543 }, alert] }, 1);
+      isUnknown({ print_error: value });
+    }
+    isUnknown({ hms: [{ attr: 50331904 }] });
+    isUnknown({ hms: [{ attr: 50331904, code: 0 }] });
+    isUnknown({ hms: [null, 5] });
+    const cut = mergeReport(full(), { hms: [{ attr: 1, code: -1 }], print_error: -1 });
+    assert.equal(readErrors(mergeReport(cut, { hms: [] })).truncated, true);
+    assert.equal(readErrors(mergeReport(cut, { print_error: 0 })).truncated, true);
+    assert.equal(readErrors(mergeReport(cut, { hms: [], print_error: 0 })).truncated, false);
+    const empty = mergeReport(full(), { hms: [{ attr: 0, code: 0 }], print_error: "0" });
+    assert.deepEqual([readErrors(empty).truncated, parseErrors(empty)], [false, []]);
+  });
+
+  it("never makes a code or name valid by cutting it", () => {
+    for (const width of [200, 256, 300]) {
+      const hide = (value: string) => `${value.padEnd(width)}X`;
+      const update = {
+        gcode_state: hide("IDLE"),
+        device: {
+          ext_tool: { mount: 1, type: hide("LB00") },
+          nozzle: { info: [{ id: 0, type: hide("HS01") }] },
+        },
+        vir_slot: [{ id: 254, tray_color: hide("FF0000FF") }],
+      };
+      const module = [
+        { name: hide("ota"), sw_ver: "wrong" },
+        { name: " ota ", sw_ver: "01.02", product_name: "H2D" },
+      ];
+      for (const report of [mergeReport(full(), update), { ...full(), ...update }] as any[]) {
+        const status = parseStatus(report);
+        assert.deepEqual([status.state, status.toolHead], [null, null]);
+        assert.deepEqual(parseAms(report).externalSpools[0]!.spool, null);
+      }
+      assert.equal(parseStatus(mergeReport(full(), update)).nozzles[0]!.type, null);
+      for (const info of [{ module }, pick({ module }, INFO_FIELDS)]) {
+        assert.equal(parseInfo({}, info).firmware, "01.02");
+      }
+      const padded = { vir_slot: [{ id: 254, tray_color: "FF0000FF".padEnd(width) }] };
+      for (const report of [mergeReport({}, padded), padded]) {
+        assert.equal(parseAms(report).externalSpools[0]!.spool!.color, "#FF0000FF");
+      }
+    }
   });
 
   it("never takes an unreadable id for a real part", () => {

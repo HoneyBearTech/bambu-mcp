@@ -1,6 +1,6 @@
 import type { RawPrint, RawTray } from "./fields.js";
 import { isObject, type JsonObject } from "./json.js";
-import { idNumber, num } from "./values.js";
+import { hexBits, idNumber, num } from "./values.js";
 
 // Whether an AMS slot holds a spool is reported in three ways, not always
 // together: the slot's own `state`, the AMS block's presence bits, and the
@@ -12,13 +12,6 @@ const HAS_SPOOL = Symbol("has spool");
 type Tray = RawTray & { [HAS_SPOOL]?: boolean };
 
 const FILAMENT_FIELDS = ["tray_type", "tray_color", "tray_sub_brands", "tray_info_idx"] as const;
-
-/** Flag fields are hex strings that can be longer than 32 bits. */
-export function hexBits(value: unknown): bigint | null {
-  return typeof value === "string" && /^[0-9a-fA-F]{1,32}$/.test(value)
-    ? BigInt(`0x${value}`)
-    : null;
-}
 
 export function hexBit(value: unknown, bit: number): boolean | null {
   const bits = hexBits(value);

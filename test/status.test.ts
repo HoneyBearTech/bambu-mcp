@@ -328,9 +328,9 @@ describe("the printed summary", () => {
       });
     const unreadable = Array.from({ length: 257 }, () => ({}));
     assert.match(show([]), /Errors: +none/);
-    assert.doesNotMatch(show([]), /Too large/);
+    assert.doesNotMatch(show([]), /Not read completely/);
     assert.doesNotMatch(show(unreadable), /Errors: +none/);
-    assert.match(show(unreadable), /Too large to keep completely.*: error list\./);
+    assert.match(show(unreadable), /Not read completely.*: error list\./);
   });
 });
 

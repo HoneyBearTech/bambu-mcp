@@ -9,8 +9,8 @@ import {
 import { isObject, type JsonObject } from "./json.js";
 import { cutShort } from "./sections.js";
 import { STAGES } from "./stages.js";
-import { hasSpool, hexBit, hexBits, unitExists } from "./trays.js";
-import { cleanText, idNumber, num } from "./values.js";
+import { hasSpool, hexBit, unitExists } from "./trays.js";
+import { cleanText, hexBits, idNumber, MAX_SHOWN_TEXT, num, wholeNumber, word } from "./values.js";
 
 // Turns the printer's raw report into plain fields. Every raw field is treated
 // as optional and untrusted: anything missing or odd becomes null.
@@ -23,17 +23,10 @@ export interface Temperature {
   targetC: number | null;
 }
 
-const MAX_TEXT_LENGTH = 200;
-
-function whole(value: unknown): number | null {
-  const result = num(value);
-  return result !== null && Number.isSafeInteger(result) && result >= 0 ? result : null;
-}
-
 /** Text from the printer (job and filament names), without control characters and cut to a sane length. */
 function text(value: unknown): string | null {
   if (typeof value !== "string") return null;
-  const clean = cleanText(value).slice(0, MAX_TEXT_LENGTH).trim();
+  const clean = cleanText(value).slice(0, MAX_SHOWN_TEXT).trim();
   return clean || null;
 }
 
@@ -44,8 +37,8 @@ function objects<Entry>(list: readonly Entry[] | undefined): Entry[] {
 
 /** The H2D packs two temperatures into one number: low 16 bits current, high 16 bits target. */
 export function unpackTemperature(value: unknown): Temperature | null {
-  const packed = whole(value);
-  if (packed === null || packed > 0xffffffff) return null;
+  const packed = wholeNumber(value, "uint32");
+  if (packed === null) return null;
   return { currentC: packed & 0xffff, targetC: packed >>> 16 };
 }
 
@@ -72,8 +65,8 @@ function unitName(id: number): string {
 
 /** Where a nozzle's filament comes from: unit id in the high byte, slot in the low byte (255 = none). */
 function filamentSource(value: unknown): FilamentSource | null {
-  const packed = whole(value);
-  if (packed === null || packed > 0xffff || (packed & 0xff) === 0xff) return null;
+  const packed = wholeNumber(value, "uint16");
+  if (packed === null || (packed & 0xff) === 0xff) return null;
   const unitId = packed >> 8;
   const external = unitId >= 254;
   const slot = external ? null : (packed & 0xff) + 1;
@@ -91,7 +84,7 @@ export interface Nozzle {
 
 function parseNozzles(print: RawPrint): Nozzle[] {
   const hotends = objects(print.device?.nozzle?.info);
-  const state = whole(print.device?.extruder?.state);
+  const state = wholeNumber(print.device?.extruder?.state);
   // Bits 4-7: the nozzle in use. Anything but 0 or 1 means it is switching right now.
   const activeId = state === null ? null : (state >> 4) & 0xf;
 
@@ -105,7 +98,7 @@ function parseNozzles(print: RawPrint): Nozzle[] {
       side,
       temperature: unpackTemperature(extruder.temp),
       diameterMm: num(hotend?.diameter),
-      type: text(hotend?.type),
+      type: word(hotend?.type),
       active: activeId !== null && activeId in SIDES ? activeId === id : null,
       filamentFrom: filamentSource(extruder.snow),
     });
@@ -120,7 +113,7 @@ function parseNozzles(print: RawPrint): Nozzle[] {
       side: "right",
       temperature,
       diameterMm: num(print.nozzle_diameter),
-      type: text(print.nozzle_type),
+      type: word(print.nozzle_type),
       active: null,
       filamentFrom: null,
     },
@@ -142,8 +135,8 @@ const SPEEDS: Record<number, string> = { 1: "silent", 2: "standard", 3: "sport",
 function parseToolHead(print: RawPrint): string | null {
   const tool = print.device?.ext_tool;
   if (!isObject(tool)) return null;
-  const type = text(tool.type);
-  const mounted = whole(tool.mount);
+  const type = word(tool.type);
+  const mounted = wholeNumber(tool.mount);
   if (mounted === 0 || (mounted === null && tool.type === "")) return "standard print head";
   if (type?.startsWith("LB")) return `laser (${type})`;
   if (type?.startsWith("CP")) return `cutter (${type})`;
@@ -159,7 +152,7 @@ function parseStage(print: RawPrint): string | null {
     const coarse = num(print.mc_print_stage);
     return coarse === null ? null : `unknown (mc_print_stage ${coarse})`;
   }
-  const state = text(print.gcode_state)?.toUpperCase();
+  const state = word(print.gcode_state)?.toUpperCase();
   // 0 means "printing", but is also what stays behind between jobs; a failed job keeps its last stage.
   const idle = state === "FAILED" || (id === 0 && (state === "IDLE" || state === "FINISH"));
   return idle ? "idle" : (STAGES[id] ?? `unknown (stage ${id})`);
@@ -183,17 +176,17 @@ export interface PrinterStatus {
 
 export function parseStatus(report: JsonObject): PrinterStatus {
   const print: RawPrint = report;
-  const state = text(print.gcode_state);
-  const speed = whole(print.spd_lvl);
+  const state = word(print.gcode_state);
+  const speed = wholeNumber(print.spd_lvl);
   const doorOpen = hexBit(print.stat, 23);
   return {
     state: state && (STATES[state.toUpperCase()] ?? state.toLowerCase()),
     stage: parseStage(print),
     jobName: text(print.subtask_name) ?? text(print.gcode_file),
-    progressPercent: whole(print.mc_percent),
-    layer: whole(print.layer_num),
-    totalLayers: whole(print.total_layer_num),
-    minutesLeft: whole(print.mc_remaining_time),
+    progressPercent: wholeNumber(print.mc_percent),
+    layer: wholeNumber(print.layer_num),
+    totalLayers: wholeNumber(print.total_layer_num),
+    minutesLeft: wholeNumber(print.mc_remaining_time),
     speed: speed === null ? null : (SPEEDS[speed] ?? `unknown (${speed})`),
     nozzles: parseNozzles(print),
     bed:
@@ -246,7 +239,7 @@ export interface AmsStatus {
 const AMS_MODELS: Record<number, string> = { 1: "AMS", 2: "AMS lite", 3: "AMS 2 Pro", 4: "AMS HT" };
 
 function parseSpool(tray: RawTray): Spool | null {
-  const color = text(tray.tray_color);
+  const color = word(tray.tray_color);
   const remaining = num(tray.remain);
   const spool: Spool = {
     type: text(tray.tray_type),
@@ -287,8 +280,8 @@ function parseUnit(unit: RawUnit, id: number, trayBits: unknown): AmsUnit {
     name: unitName(id),
     model: (modelCode !== null && AMS_MODELS[modelCode]) || (id >= 128 ? "AMS HT" : "unknown"),
     feedsNozzle: nozzle === null ? null : nozzle === 14 ? "either" : (SIDES[nozzle] ?? null),
-    humidityLevel: whole(unit.humidity),
-    humidityPercent: whole(unit.humidity_raw),
+    humidityLevel: wholeNumber(unit.humidity),
+    humidityPercent: wholeNumber(unit.humidity_raw),
     temperatureC: num(unit.temp),
     slots,
   };
@@ -336,12 +329,12 @@ export interface PrinterInfo {
 export function parseInfo(report: JsonObject, reply: JsonObject | undefined): PrinterInfo {
   const print: RawPrint = report;
   const info: RawInfo | undefined = reply;
-  const main = objects(info?.module).find((module) => text(module.name) === "ota");
+  const main = objects(info?.module).find((module) => word(module.name) === "ota");
   // Bit 29 set: the printer only obeys signed commands, so Developer Mode is off.
   const mustBeSigned = hexBit(print.fun, 29);
   return {
     model: text(main?.product_name),
-    firmware: text(main?.sw_ver),
+    firmware: word(main?.sw_ver),
     developerMode: mustBeSigned === null ? null : !mustBeSigned,
   };
 }
@@ -364,10 +357,7 @@ function hex(value: number): string {
   return value.toString(16).toUpperCase().padStart(8, "0");
 }
 
-function uint32(value: unknown): number | null {
-  const result = whole(value);
-  return result !== null && result <= 0xffffffff ? result : null;
-}
+const code32 = (value: unknown) => wholeNumber(value, "uint32");
 
 function groupsOfFour(code: string): string {
   return code.replace(/(.{4})(?=.)/g, "$1-");
@@ -386,7 +376,7 @@ export function healthAlertUrl(code: string): string {
 export function parseErrors(report: JsonObject): PrinterFault[] {
   const print: RawPrint = report;
   const errors: PrinterFault[] = [];
-  const printError = uint32(print.print_error);
+  const printError = code32(print.print_error);
   if (printError) {
     errors.push({
       code: groupsOfFour(hex(printError)),
@@ -396,8 +386,8 @@ export function parseErrors(report: JsonObject): PrinterFault[] {
     });
   }
   for (const alert of objects(print.hms)) {
-    const attr = uint32(alert.attr);
-    const code = uint32(alert.code);
+    const attr = code32(alert.attr);
+    const code = code32(alert.code);
     if (!attr || !code) continue;
     const full = groupsOfFour(hex(attr) + hex(code));
     errors.push({
@@ -414,10 +404,24 @@ export interface ErrorReport {
   faults: PrinterFault[];
   /** False until the printer has sent its error list: no faults then means nothing. */
   listReported: boolean;
-  /** True when the size limits left something out, so there may be more faults than these. */
+  /** True when something was left out or can't be read, so there may be more faults than these. */
   truncated: boolean;
   /** How many entries the printer's list had, when that was more than we keep. */
   entriesSent: number | null;
+}
+
+/** Something in the error fields that is no valid code, and so may stand for an error. */
+function hasUnreadableError({ print_error, hms }: RawPrint): boolean {
+  if (print_error !== undefined && code32(print_error) === null) return true;
+  return (
+    Array.isArray(hms) &&
+    (hms as NonNullable<RawPrint["hms"]>).some((alert) => {
+      const attr = code32(alert?.attr);
+      const code = code32(alert?.code);
+      // Both 0 is an empty entry. Only one of them is half an alert.
+      return attr === null || code === null || (attr === 0) !== (code === 0);
+    })
+  );
 }
 
 export function readErrors(print: JsonObject): ErrorReport {
@@ -425,7 +429,7 @@ export function readErrors(print: JsonObject): ErrorReport {
   return {
     faults: parseErrors(print),
     listReported: Array.isArray(print.hms),
-    truncated: sections.has("error list"),
+    truncated: sections.has("error list") || hasUnreadableError(print),
     entriesSent: errorsSent,
   };
 }

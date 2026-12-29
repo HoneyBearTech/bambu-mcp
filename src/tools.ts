@@ -20,18 +20,21 @@ const NO_ERROR_LIST =
   "The printer hasn't reported its error list yet, so it isn't known whether there are (more) errors.";
 
 const AMS_CUT =
-  "The printer sent too much AMS data to keep, and part of it was left out. There may be more units or spools.";
+  "Part of the AMS data was too long or couldn't be read, and was left out. There may be more units or spools.";
 
 const NOZZLES_CUT =
-  "The printer sent too much data about its nozzles and tool head to keep, and part of it was left " +
+  "Part of the data about the nozzles and tool head was too long or couldn't be read, and was left " +
   "out. There may be more nozzles.";
 
 /** Why the errors we know of may not be all of them, or null when they are. */
 function errorsNote({ listReported, truncated, entriesSent, faults }: ErrorReport): string | null {
   if (truncated) {
-    const size = entriesSent === null ? "" : ` (${entriesSent} entries)`;
+    const problem =
+      entriesSent === null
+        ? "Part of the printer's error report couldn't be read"
+        : `The printer's error list was too long to read completely (${entriesSent} entries)`;
     return (
-      `The printer's error list was too long to read completely${size}, so ` +
+      `${problem}, so ` +
       (faults.length > 0 ? "there may be more errors." : "it isn't known whether there are errors.")
     );
   }

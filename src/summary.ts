@@ -73,9 +73,11 @@ export function summarize({ print, info, missing }: PrinterSnapshot): string {
     const left = faults.length - MAX_ERRORS;
     lines.push(`  and ${truncated ? "at least " : ""}${left} more`);
   }
-  const cut = [...cutShort(print).sections];
+  const sections = new Set(cutShort(print).sections);
+  if (truncated) sections.add("error list");
+  const cut = [...sections];
   if (cut.length > 0) {
-    lines.push(`Too large to keep completely, so there may be more: ${cut.join(", ")}.`);
+    lines.push(`Not read completely, so there may be more: ${cut.join(", ")}.`);
   }
   if (missing.length > 0) lines.push(`Not reported by the printer yet: ${missing.join(", ")}.`);
   return lines.join("\n");
