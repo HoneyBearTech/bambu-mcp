@@ -64,3 +64,29 @@ Newest first.
   parsing. No real printer is known to send numbers like that. Listed in the roadmap.
 - **Also changed:** a filament colour of `00000000` with a filament type is shown as transparent instead of
   blank. This is the likely meaning (a clear PETG spool in the sample data), not yet confirmed on a real printer.
+
+## 2026-12-29 - h2d-dismissed-errors
+
+- **Why:** on Sean's H2D (firmware 01.04.20.00) the first real run listed one active error, `0500-0200-0003-000A`,
+  that the printer's screen didn't show. Bambu's H2D catalogue gives that code no message, and Bambu Studio hides
+  such codes. No "dismissed" marker was found in the printer's report.
+- **Decision:** bundle the H2D codes that both ha-bambulab's MIT catalogue and Bambu's own H2D catalogue (read
+  2026-12-29) give no message: 99 health alerts and 9 print errors, codes only, made by
+  `scripts/updateUnpublishedCodes.ts`. They are listed apart as "not shown on the printer" and not counted as active
+  errors. A code missing from either source stays an active error, so being wrong means showing too much, not too
+  little. Nothing is looked up online while the tool runs.
+- **Raw diagnostic:** `check-printer --raw-errors` prints the error fields as received. After two review rounds it
+  fails closed: numbers are shown, and only texts that are digits, short hex or a short safe word, and that share no
+  4-character run with the access code, serial, address, job or file names, are shown; anything shaped like a
+  network address is hidden; everything else becomes a placeholder. The server can never turn it on.
+- **Also fixed along the way:** numbers from the printer are read exactly (the open `1e-400` item from the first
+  job), so a malformed number can't read as "no errors"; after a refused message the errors stay unknown until the
+  printer sends them again; the message limit went from 1 MB to 256 KB to bound the cost of exact reading (the
+  sample reports are 11-14 KB); and the printed summary always says "Errors: unknown" when it can't tell.
+- **Alternatives rejected:** a hand-kept ignore list (manual, and could hide a later real fault); hiding every
+  low-level notice (would hide real messages); a scrubber that searches for private values (each review found a new
+  form that slipped through, so it was replaced by the fail-closed rule).
+- **Findings rejected:** none.
+- **Left open:** whether a dismissed message *with* text stays in the printer's list (Sean's `--raw-errors` run
+  will show); pieces of 3 characters or fewer of a private value can still appear in the raw output, as the docs
+  say; the list needs refreshing as Bambu's catalogue changes.

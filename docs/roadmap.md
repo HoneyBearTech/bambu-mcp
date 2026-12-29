@@ -22,6 +22,11 @@ Developer Mode, which requires LAN Only Mode and so turns off the Bambu Handy ap
   Still unconfirmed: the door when open, the cutter and laser tool codes, a unit that feeds only one nozzle, the
   Developer Mode signal when it is on, the printer menu names, and whether the color `00000000` means clear
   filament.
+- Run `npm run check-printer -- --raw-errors` on the H2D once now, and again before and after dismissing a
+  message that has text on the printer's screen, to see whether dismissed messages stay in the error list. If they
+  do, decide how to treat them (see `docs/decisions-log.md`, 2026-12-29, h2d-dismissed-errors).
+- Refresh the list of codes Bambu publishes no message for (`scripts/updateUnpublishedCodes.ts`) now and then, as
+  Bambu's catalogue changes.
 - Automatic checks on GitHub (tests, typecheck, lint, dependency audit, CodeQL, OpenSSF Scorecard, dependency
   review, DCO sign-off, secret scanning) and a CODEOWNERS file.
 - Repository settings: private vulnerability reporting (`SECURITY.md` points to it), secret scanning and branch
