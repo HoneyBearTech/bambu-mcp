@@ -1,6 +1,7 @@
 import { PRINT_FIELDS, type RawPrint, slotsOf, UNIT_IDS } from "./fields.js";
 import { isObject, type JsonObject } from "./json.js";
 import { byId, goneFromAms, slotOccupied, unitExists } from "./trays.js";
+import { wholeNumber } from "./values.js";
 
 /**
  * Fields that say something about the printer. A message without any of them
@@ -158,7 +159,10 @@ export function noteCuts(
  */
 export function missingSections(print: JsonObject): Section[] {
   const missing: Section[] = [];
-  if (!isReported(print.gcode_state) || print.mc_percent === undefined) missing.push("job status");
+  // A progress that can't be read is worth waiting for, just as one that hasn't come.
+  if (!isReported(print.gcode_state) || wholeNumber(print.mc_percent) === null) {
+    missing.push("job status");
+  }
   if (!Array.isArray(print.hms)) missing.push("error list");
   if (!hasAms(print)) missing.push("AMS");
   if (!hasNozzles(print)) missing.push("nozzles and tool head");

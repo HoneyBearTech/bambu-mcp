@@ -23,10 +23,11 @@
   kept, at every level of a report, and only for parts an H2D can have (so not for a third nozzle, or a part with
   an unreadable number). Lists are cut at 256 entries, and names and other free texts at 256 characters. Numbers
   and codes are never cut: a longer one is kept as the number it stands for, and one that can't be right is
-  unknown. Together, that limits the memory a broken or hostile device can fill to a few megabytes, however much
-  it sends. What is left out is counted in the log. If it came from the errors, the AMS or the nozzles and tool
-  head, the answers say that there may be more, until the printer has sent that same list or field in full again.
-  Errors are then "at least" a number or unknown, never "none". That includes an error whose code can't be read.
+  unknown. A code or other whole number has to be written in plain digits, so none is ever rounded to another.
+  Together, that limits the memory a broken or hostile device can fill to a few megabytes, however much it sends.
+  What is left out is counted in the log. If it came from the errors, the AMS or the nozzles and tool head, the
+  answers say that there may be more, until the printer has sent that same list or field in full again. Errors
+  are then "at least" a number or unknown, never "none". That includes an error whose code can't be read.
 - **Empty messages don't pass for news.** A report only counts as recent when it holds at least one actual value
   about the printer's status.
 - **Connection slots.** The server connects on first use, disconnects properly when the chat app closes, and

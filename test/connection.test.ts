@@ -343,6 +343,32 @@ describe("when the printer goes quiet", () => {
     assert.equal(pushalls(printer), 2);
   });
 
+  it("waits for a progress that can be read, and doesn't answer without the errors", async () => {
+    const full = fixture("h2d").pushall;
+    full.print.mc_percent = 42;
+    full.print.hms = [{ attr: 0x03000100, code: 0x00010007 }];
+    for (const mc_percent of [null, "", "odd", -1, 1.5, "1e-400", {}]) {
+      const early = { print: { gcode_state: "RUNNING", mc_percent, hms: [] } };
+      const printer = await printerWith({ status: early });
+      const connection = connect(printer);
+      const pending = connection.getSnapshot();
+      await until(() => pushalls(printer) === 1, "the status was asked for");
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      await printer.sendReport(full);
+      const { print, missing } = await pending;
+      assert.deepEqual(missing, [], `progress ${mc_percent}`);
+      assert.equal(parseStatus(print).progressPercent, 42);
+      assert.deepEqual(
+        parseErrors(print).map((error) => error.code),
+        ["0300-0100-0001-0007"],
+      );
+    }
+    const never = { print: { gcode_state: "RUNNING", mc_percent: null, hms: [] } };
+    const printer = await printerWith({ status: never });
+    const { missing } = await connect(printer, { timeoutMs: 700 }).getSnapshot();
+    assert.ok(missing.includes("job status"));
+  });
+
   it("doesn't repeat a request within the interval", async () => {
     const printer = await printerWith({ status: null });
     const connection = connect(printer, { timeoutMs: 400 });

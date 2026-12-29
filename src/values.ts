@@ -6,6 +6,7 @@ export const MAX_SHOWN_TEXT = 200;
 /** Real texts are far shorter. */
 export const MAX_KEPT_TEXT = 256;
 
+/** Any number, also with decimals, such as a temperature. */
 export function num(value: unknown): number | null {
   if (typeof value === "string" && value.trim() === "") return null;
   if (typeof value !== "number" && typeof value !== "string") return null;
@@ -13,23 +14,51 @@ export function num(value: unknown): number | null {
   return Number.isFinite(result) ? result : null;
 }
 
-/** The largest value of each kind of whole number. None can be negative. */
-const LARGEST = { whole: Number.MAX_SAFE_INTEGER, uint16: 0xffff, uint32: 0xffffffff };
-export type WholeKind = keyof typeof LARGEST;
+/**
+ * The smallest and largest value of each kind of whole number. `state` is for
+ * numbers with -1 for "none" or "unknown".
+ */
+const LIMITS = {
+  whole: [0, Number.MAX_SAFE_INTEGER],
+  state: [-1, Number.MAX_SAFE_INTEGER],
+  uint32: [0, 0xffffffff],
+  uint16: [0, 0xffff],
+  id: [0, 255],
+} as const;
+export type WholeKind = keyof typeof LIMITS;
 
-/** A whole number within the limits of its kind, or null. */
-export function wholeNumber(value: unknown, kind: WholeKind = "whole"): number | null {
-  const result = num(value);
-  return result !== null && Number.isInteger(result) && result >= 0 && result <= LARGEST[kind]
-    ? result
-    : null;
+/** More digits than this are too many for any kind, and converting them could round. */
+const MAX_DIGITS = String(Number.MAX_SAFE_INTEGER).length;
+
+/** The number that a text of only digits, or "-1", stands for, or null. */
+function exactNumber(value: string): number | null {
+  const text = value.trim();
+  if (text === "-1") return -1;
+  if (!/^\d+$/.test(text)) return null;
+  const digits = text.replace(/^0+(?=\d)/, "");
+  return digits.length <= MAX_DIGITS ? Number(digits) : null;
 }
 
-/** Flag fields are hex strings that can be longer than 32 bits. */
+/**
+ * A whole number within the limits of its kind, or null. A text has to be plain
+ * digits: Number() would round "1e-400" to 0 and "4294967295.00000001" to a
+ * valid code.
+ */
+export function wholeNumber(value: unknown, kind: WholeKind = "whole"): number | null {
+  const number = typeof value === "string" ? exactNumber(value) : value;
+  const [smallest, largest] = LIMITS[kind];
+  if (typeof number !== "number" || !Number.isSafeInteger(number)) return null;
+  // Adding 0 makes -0 a plain 0.
+  return number >= smallest && number <= largest ? number + 0 : null;
+}
+
+/** Flag fields are hex digits, up to 128 bits. */
 export function hexBits(value: unknown): bigint | null {
-  return typeof value === "string" && /^[0-9a-fA-F]{1,32}$/.test(value)
-    ? BigInt(`0x${value}`)
-    : null;
+  if (typeof value !== "string") return null;
+  const text = value.trim();
+  if (!/^[0-9a-f]+$/i.test(text)) return null;
+  const digits = text.replace(/^0+(?=.)/, "");
+  return digits.length <= 32 ? BigInt(`0x${digits}`) : null;
 }
 
 /** A text without control characters, or with spaces around it. */
@@ -47,21 +76,18 @@ export function word(value: unknown): string | null {
   return clean.length <= MAX_SHOWN_TEXT ? clean || null : null;
 }
 
-/**
- * An entry's id as a number: a whole number, or a text of only digits. Anything
- * else (" ", "1e0", -1...) is null and never stands for a real part.
- */
+/** An entry's id as a number. Anything else (" ", "1e0", -1...) is null and never stands for a real part. */
 export function idNumber(entry: { readonly id?: unknown }): number | null {
-  const id = typeof entry.id === "string" && /^\d+$/.test(entry.id) ? Number(entry.id) : entry.id;
-  return typeof id === "number" && Number.isInteger(id) && id >= 0 && id <= 255 ? id : null;
+  return wholeNumber(entry.id, "id");
 }
 
 /**
- * The start of a text, in memory of its own. What slice() gives can point into
- * the original, which then stays in memory as a whole. Decoding bytes always
- * makes a new string, and UTF-16 keeps every character as it was.
+ * At most the first 256 characters of a text, in memory of its own. What
+ * slice(), trim() and replace() give can point into the original, which then
+ * stays in memory as a whole. Decoding bytes always makes a new string, and
+ * UTF-16 keeps every character as it was. Every text that is kept goes through here.
  */
-function startOf(text: string): string {
+function ownCopy(text: string): string {
   return Buffer.from(text.slice(0, MAX_KEPT_TEXT), "utf16le").toString("utf16le");
 }
 
@@ -70,15 +96,37 @@ function startOf(text: string): string {
  *   text    free text: its start
  *   word    a text that is only valid as a whole
  *   number  any number
- *   whole, uint16, uint32
- *           a whole number from 0 up to a limit
+ *   whole, state, uint32, uint16, id
+ *           a whole number within limits
  *   bits    flags as hex digits
  *   tag     only whether it is all zeros matters: its start, without leading zeros
- *   id      always kept as a number
  */
-export type Kind = "text" | "word" | "number" | WholeKind | "bits" | "tag" | "id";
+export type Kind = "text" | "word" | "number" | WholeKind | "bits" | "tag";
 
 const isBlank = (value: unknown) => typeof value === "string" && value.trim() === "";
+
+/** The number or text to keep of a value, or null when it can't be right. */
+function read(value: string | number, kind: Kind): string | number | null {
+  switch (kind) {
+    case "text":
+    case "tag":
+    case "word": {
+      if (typeof value === "number") return value;
+      if (kind === "word" && cleanText(value).length > MAX_SHOWN_TEXT) return null;
+      if (value.length <= MAX_KEPT_TEXT) return ownCopy(value);
+      return ownCopy(kind === "tag" ? value.replace(/^0+/, "") : cleanText(value));
+    }
+    case "number":
+      return num(value);
+    case "bits":
+      // Only an AMS unit's `info` is also read as a number.
+      return typeof value === "number"
+        ? wholeNumber(value)
+        : (hexBits(value)?.toString(16) ?? null);
+    default:
+      return wholeNumber(value, kind);
+  }
+}
 
 /**
  * What to keep of a single value, so that the parser reads the same from it as
@@ -86,38 +134,15 @@ const isBlank = (value: unknown) => typeof value === "string" && value.trim() ==
  * or when there was a value that can't be right.
  */
 export function keep(value: unknown, kind: Kind): { kept: unknown; lost: boolean } {
-  if (kind === "id") return { kept: idNumber({ id: value }), lost: false };
   if (typeof value !== "string" && typeof value !== "number") return { kept: null, lost: false };
-  const isLong = typeof value === "string" && value.length > MAX_KEPT_TEXT;
-  switch (kind) {
-    case "text": {
-      if (!isLong) return { kept: value, lost: false };
-      const clean = cleanText(value);
-      return { kept: startOf(clean) || null, lost: clean.length > MAX_KEPT_TEXT };
-    }
-    case "word": {
-      const lost = typeof value === "string" && cleanText(value).length > MAX_SHOWN_TEXT;
-      if (lost) return { kept: null, lost };
-      return { kept: isLong ? word(value) : value, lost };
-    }
-    case "tag":
-      return { kept: isLong ? startOf(value.replace(/^0+/, "")) : value, lost: false };
-    case "bits": {
-      const wrong = typeof value === "string" && !isBlank(value) && hexBits(value) === null;
-      return { kept: wrong || isLong ? null : value, lost: wrong || isLong };
-    }
-    case "number": {
-      const number = num(value);
-      if (isLong) return { kept: number, lost: number === null };
-      return typeof value === "number" && number === null
-        ? { kept: null, lost: true }
-        : { kept: value, lost: false };
-    }
-    default: {
-      const number = wholeNumber(value, kind);
-      // Blank means that there is no value, not that it is wrong.
-      if (number === null) return { kept: null, lost: isLong || !isBlank(value) };
-      return { kept: isLong ? number : value, lost: false };
-    }
-  }
+  const kept = read(value, kind);
+  // Blank means that there is no value, not that it is wrong. An entry with an
+  // unreadable id is no part of an H2D, so nothing is lost with it.
+  if (kept === null) return { kept, lost: kind !== "id" && !isBlank(value) };
+  const isCut =
+    kind === "text" &&
+    typeof value === "string" &&
+    value.length > MAX_KEPT_TEXT &&
+    cleanText(value).length > MAX_KEPT_TEXT;
+  return { kept, lost: isCut };
 }

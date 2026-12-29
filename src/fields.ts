@@ -8,6 +8,7 @@ const TEXT = "text";
 const WORD = "word";
 const NUMBER = "number";
 const WHOLE = "whole";
+const STATE = "state";
 const UINT16 = "uint16";
 const UINT32 = "uint32";
 const BITS = "bits";
@@ -45,8 +46,8 @@ export type ListShape = readonly [entry: Shape, ids?: Ids];
 
 const TRAY = {
   id: ID,
-  remain: NUMBER,
-  state: NUMBER,
+  remain: STATE,
+  state: WHOLE,
   tag_uid: TAG,
   tray_color: WORD,
   tray_info_idx: WORD,
@@ -87,7 +88,7 @@ export const PRINT_FIELDS = {
   hms: [{ attr: UINT32, code: UINT32 }],
   layer_num: WHOLE,
   mc_percent: WHOLE,
-  mc_print_stage: NUMBER,
+  mc_print_stage: STATE,
   mc_remaining_time: WHOLE,
   nozzle_diameter: NUMBER,
   nozzle_target_temper: NUMBER,
@@ -95,9 +96,9 @@ export const PRINT_FIELDS = {
   nozzle_type: WORD,
   print_error: UINT32,
   spd_lvl: WHOLE,
-  stage: { _id: NUMBER },
+  stage: { _id: STATE },
   stat: BITS,
-  stg_cur: NUMBER,
+  stg_cur: STATE,
   subtask_name: TEXT,
   total_layer_num: WHOLE,
   vir_slot: [TRAY, isExternalSpoolId],

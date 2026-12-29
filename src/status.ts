@@ -146,10 +146,10 @@ function parseToolHead(print: RawPrint): string | null {
 /** What the printer is doing within the job, such as leveling the bed or changing filament. */
 function parseStage(print: RawPrint): string | null {
   // Newer firmware has `stage._id` in place of `stg_cur`.
-  const id = num(print.stage?._id) ?? num(print.stg_cur);
+  const id = wholeNumber(print.stage?._id, "state") ?? wholeNumber(print.stg_cur, "state");
   if (id === null) {
     // A coarser field, whose numbers have no published meaning.
-    const coarse = num(print.mc_print_stage);
+    const coarse = wholeNumber(print.mc_print_stage, "state");
     return coarse === null ? null : `unknown (mc_print_stage ${coarse})`;
   }
   const state = word(print.gcode_state)?.toUpperCase();
@@ -240,7 +240,7 @@ const AMS_MODELS: Record<number, string> = { 1: "AMS", 2: "AMS lite", 3: "AMS 2 
 
 function parseSpool(tray: RawTray): Spool | null {
   const color = word(tray.tray_color);
-  const remaining = num(tray.remain);
+  const remaining = wholeNumber(tray.remain, "state");
   const spool: Spool = {
     type: text(tray.tray_type),
     name: text(tray.tray_sub_brands),
@@ -262,7 +262,9 @@ function hasTag(tray: RawTray): boolean {
 type RawUnit = NonNullable<NonNullable<RawPrint["ams"]>["ams"]>[number];
 
 function parseUnit(unit: RawUnit, id: number, trayBits: unknown): AmsUnit {
-  const info = hexBits(typeof unit.info === "number" ? unit.info.toString(16) : unit.info);
+  const info = hexBits(
+    typeof unit.info === "number" ? wholeNumber(unit.info)?.toString(16) : unit.info,
+  );
   const modelCode = info === null ? null : Number(info & 0xfn);
   // Bits 8-11: which nozzle this unit feeds; 14 means a switch can send it to either.
   const nozzle = info === null ? null : Number((info >> 8n) & 0xfn);

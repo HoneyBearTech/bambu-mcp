@@ -311,6 +311,51 @@ describe("merging updates", () => {
     assert.ok(grown < 8_000_000, `the heap grew by ${grown} bytes`);
   });
 
+  it("doesn't keep the memory of the padding around a value", () => {
+    const pad = " ".repeat(800_000);
+    // Long enough not to be copied by itself.
+    const fields = {
+      tag_uid: "1123456789ABCDEF",
+      tray_color: "FF0000FF-and-more",
+      tray_info_idx: "GFL99-and-more-text",
+      tray_sub_brands: "PLA Basic, and more",
+      tray_type: "PLA, and more text",
+    };
+    const slots = (message: (unit: number, id: number) => object) => {
+      let report = {};
+      for (let slot = 0; slot < 16; slot++) {
+        // Parsed from text, as messages are.
+        const update = JSON.stringify(message(slot >> 2, slot % 4));
+        report = mergeReport(report, JSON.parse(update));
+      }
+      return report;
+    };
+    for (const [name, value] of Object.entries(fields)) {
+      for (const padded of [value + pad, pad + value, `${pad}${value}${pad.slice(0, 9)}`]) {
+        const before = heap();
+        const report = slots((id, slot) => ({
+          ams: { ams: [{ id, tray: [{ id: slot, [name]: padded }] }] },
+        })) as any;
+        const grown = heap() - before;
+        // Holding on to the 16 originals takes almost 13 MB.
+        assert.ok(grown < 4_000_000, `${name}: the heap grew by ${grown} bytes`);
+        const kept = report.ams.ams[3].tray[3][name];
+        // Of a tag, only whether it is all zeros matters.
+        if (name === "tag_uid") assert.match(kept, /[^0]/);
+        else assert.equal(kept.trim(), value);
+      }
+    }
+    // The same goes for the firmware reply.
+    const before = heap();
+    const replies = Array.from({ length: 16 }, () => {
+      const module = [{ name: "ota-and-more-text", sw_ver: `01.02.03.04-and-more${pad}` }];
+      return pick(JSON.parse(JSON.stringify({ module })), INFO_FIELDS);
+    });
+    const grown = heap() - before;
+    assert.equal(parseInfo({}, replies[15]).firmware, null);
+    assert.ok(grown < 4_000_000, `the heap grew by ${grown} bytes`);
+  });
+
   it("cuts a text without changing the characters it keeps", () => {
     const text = `é\u{1f600}${"ü".repeat(300)}`;
     const after = mergeReport({}, { vt_tray: { id: 254, tray_type: text } }) as any;
@@ -535,24 +580,55 @@ describe("merging updates", () => {
           "odd",
           "9".repeat(300),
           "x".repeat(300),
+          "1e-400",
+          `0.${"0".repeat(330)}1`,
+          `${limit}.00000001`,
+          "1.0",
+          "1e0",
+          "+1",
+          "0x1",
         ];
         for (const value of [...wrong, 1e300, Number.POSITIVE_INFINITY]) {
           const report = change(value);
           assert.equal(kept(report), null, `${path.join(".")}: ${value}`);
           assert.deepEqual(cuts(report), section ? [section] : [], `${path.join(".")}: ${value}`);
         }
-        for (const value of [limit, `${limit}`, 0, "0".repeat(300) + limit]) {
+        for (const value of [limit, `${limit}`, 0, "0".repeat(300) + limit, ` ${limit} `]) {
           const report = change(value);
-          assert.equal(Number(kept(report)), Number(value));
+          // Of a slot without a spool, only the id is kept.
+          const emptied = path.join(".") === "ams.ams.0.tray.0.state" && value === 0;
+          assert.equal(kept(report) ?? "nothing", emptied ? "nothing" : Number(value));
           assert.deepEqual(cuts(report), [], `${path.join(".")}: ${value}`);
         }
       }
-      assert.equal(count, 16);
-      for (const value of ["xyz", "f".repeat(33), "f".repeat(300)]) {
+      assert.equal(count, 19);
+      for (const value of ["xyz", "f".repeat(33), "0x3", "+3", "3.0", 1.5, -1, 2 ** 53]) {
         const report = mergeReport({}, { ams: { ...base.ams, ams_exist_bits: value } }) as any;
         assert.equal(report.ams.ams_exist_bits, null);
         assert.deepEqual(cuts(report), ["AMS"]);
       }
+    });
+
+    it("is never rounded to a stage, an amount left or a flag", () => {
+      const odd = ["1e-400", `0.${"0".repeat(330)}1`, "4.00000000000000000001", "+4", "0x4", 4.5];
+      for (const value of odd) {
+        const update = {
+          stage: { _id: value },
+          stg_cur: value,
+          mc_print_stage: value,
+          vir_slot: [{ id: 254, tray_type: "PLA", tag_uid: "1", remain: value }],
+        };
+        for (const report of [mergeReport({}, update), update as any]) {
+          assert.equal(parseStatus(report).stage, null, String(value));
+          assert.equal(parseAms(report).externalSpools[0]!.spool!.remainingPercent, null);
+        }
+      }
+      const none = mergeReport({}, { stg_cur: -1, vt_tray: { id: 254, remain: -1 } });
+      assert.equal(parseStatus(none).stage, "idle");
+      assert.deepEqual(cuts(none), []);
+      const door = (stat: unknown) => parseStatus(mergeReport({}, { stat })).door;
+      assert.equal(door(`${"0".repeat(300)}800000`), "open");
+      assert.equal(door(" 7FFFFF "), "closed");
     });
 
     it("reads the same from every field as the parser does from the original", () => {
@@ -589,7 +665,25 @@ describe("merging updates", () => {
   });
 
   it("never passes an unreadable error for no error", () => {
-    const odd = ["9".repeat(300), 2 ** 32, "4294967296", -1, 1.5, "odd", "", null, true, {}, []];
+    const odd = [
+      "1e-400",
+      `0.${"0".repeat(330)}1`,
+      "4294967295.00000001",
+      "0x7B",
+      "+1",
+      "-0",
+      "9".repeat(300),
+      2 ** 32,
+      "4294967296",
+      -1,
+      1.5,
+      "odd",
+      "",
+      null,
+      true,
+      {},
+      [],
+    ];
     const isUnknown = (update: object, faults = 0) => {
       for (const report of [mergeReport(full(), update as any), { ...full(), ...update }]) {
         const errors = readErrors(report);
@@ -654,7 +748,6 @@ describe("merging updates", () => {
       "0.0",
       "+0",
       "-0",
-      " 0",
       -1,
       0.5,
       null,
@@ -686,10 +779,10 @@ describe("merging updates", () => {
       const later = mergeReport(after, { device: { extruder: { info: [{ id: 0, snow: 259 }] } } });
       assert.equal(parseStatus(later).nozzles[0]!.temperature!.currentC, 245, about);
     }
-    const padded = mergeReport(full(), {
-      device: { extruder: { info: [{ id: "00", temp: 222 }] } },
-    });
-    assert.equal(parseStatus(padded).nozzles[0]!.temperature!.currentC, 222);
+    for (const id of ["00", " 0 "]) {
+      const padded = mergeReport(full(), { device: { extruder: { info: [{ id, temp: 222 }] } } });
+      assert.equal(parseStatus(padded).nozzles[0]!.temperature!.currentC, 222);
+    }
   });
 
   it("knows whether the error list was really cut", () => {
