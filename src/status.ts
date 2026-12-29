@@ -121,7 +121,8 @@ function parseNozzles(print: RawPrint): Nozzle[] {
   ];
 }
 
-const STATES: Record<string, string> = {
+/** The printer's states in our own words. */
+export const STATES: Readonly<Record<string, string>> = {
   IDLE: "idle",
   PREPARE: "preparing",
   SLICING: "slicing",
@@ -378,6 +379,12 @@ export function healthAlertUrl(code: string): string {
   return url.href;
 }
 
+/** An alert on the list of codes without a message. Two of those end in 0000-0000. */
+function isUnpublishedAlert(attr: number | null, code: number | null): boolean {
+  if (attr === null || code === null) return false;
+  return UNPUBLISHED_HEALTH_ALERTS.has(groupsOfFour(hex(attr) + hex(code)));
+}
+
 /** Every error the printer sent, also those it doesn't show itself: see readErrors. */
 export function parseErrors(report: JsonObject): PrinterFault[] {
   const print: RawPrint = report;
@@ -394,7 +401,9 @@ export function parseErrors(report: JsonObject): PrinterFault[] {
   for (const alert of objects(print.hms)) {
     const attr = code32(alert.attr);
     const code = code32(alert.code);
-    if (!attr || !code) continue;
+    if (attr === null || code === null) continue;
+    // Half an alert, unless it is known to look like that.
+    if ((attr === 0 || code === 0) && !isUnpublishedAlert(attr, code)) continue;
     const full = groupsOfFour(hex(attr) + hex(code));
     errors.push({
       code: full,
@@ -432,6 +441,7 @@ function hasUnreadableError({ print_error, hms }: RawPrint): boolean {
     (hms as NonNullable<RawPrint["hms"]>).some((alert) => {
       const attr = code32(alert?.attr);
       const code = code32(alert?.code);
+      if (isUnpublishedAlert(attr, code)) return false;
       // Both 0 is an empty entry. Only one of them is half an alert.
       return attr === null || code === null || (attr === 0) !== (code === 0);
     })

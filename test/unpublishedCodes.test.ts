@@ -1,7 +1,11 @@
 import "./setup.js";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import { describe, it } from "node:test";
 import { compare } from "../scripts/updateUnpublishedCodes.js";
+import { mergeReport } from "../src/merge.js";
+import { readErrors } from "../src/status.js";
 import { UNPUBLISHED_HEALTH_ALERTS, UNPUBLISHED_PRINT_ERRORS } from "../src/unpublishedCodes.js";
 
 describe("the list of codes without a published message", () => {
@@ -9,7 +13,41 @@ describe("the list of codes without a published message", () => {
     assert.ok(UNPUBLISHED_HEALTH_ALERTS.has("0500-0200-0003-000A"));
   });
 
-  it("holds only well-formed codes, in order and without repeats", () => {
+  it("has no code twice", () => {
+    // The file itself: a Set has already dropped any repeats.
+    const file = path.join(import.meta.dirname, "..", "src", "unpublishedCodes.ts");
+    const codes = [...fs.readFileSync(file, "utf8").matchAll(/^ {2}"([^"]+)",$/gm)].map(
+      ([, c]) => c,
+    );
+    assert.equal(codes.length, UNPUBLISHED_HEALTH_ALERTS.size + UNPUBLISHED_PRINT_ERRORS.size);
+    assert.equal(new Set(codes).size, codes.length);
+  });
+
+  it("is recognized, every code of it, in what the printer sends", () => {
+    const number = (hex: string) => Number.parseInt(hex.replace("-", ""), 16);
+    const check = (print: object, code: string) => {
+      const { faults, notShown, truncated } = readErrors(mergeReport({}, { hms: [], ...print }));
+      const codes = notShown.map((error) => error.code);
+      assert.deepEqual([faults, codes, truncated], [[], [code], false], code);
+    };
+    for (const code of UNPUBLISHED_HEALTH_ALERTS) {
+      check({ hms: [{ attr: number(code.slice(0, 9)), code: number(code.slice(10)) }] }, code);
+    }
+    for (const code of UNPUBLISHED_PRINT_ERRORS) check({ print_error: number(code) }, code);
+  });
+
+  it("doesn't excuse any other half alert", () => {
+    for (const alert of [
+      { attr: 0x03001801, code: 0 },
+      { attr: 0, code: 0x0003000a },
+      { attr: 0x03001800 },
+    ]) {
+      const report = readErrors(mergeReport({}, { hms: [alert], print_error: 0 }));
+      assert.deepEqual([report.faults, report.notShown, report.truncated], [[], [], true]);
+    }
+  });
+
+  it("holds only well-formed codes, in order", () => {
     for (const [codes, form] of [
       [UNPUBLISHED_HEALTH_ALERTS, /^[0-9A-F]{4}(-[0-9A-F]{4}){3}$/],
       [UNPUBLISHED_PRINT_ERRORS, /^[0-9A-F]{4}-[0-9A-F]{4}$/],
