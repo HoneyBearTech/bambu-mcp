@@ -205,6 +205,7 @@ describe("the server, started as a chat app does", () => {
     for (const [count, leftOut] of [
       [20, undefined],
       [25, "5 more errors are not listed here."],
+      [256, "236 more errors are not listed here."],
       [5_000, "At least 236 more errors are not listed here."],
     ] as const) {
       const status = fixture("h2d").pushall;
@@ -216,9 +217,44 @@ describe("the server, started as a chat app does", () => {
       assert.equal(answer.leftOut, leftOut);
       const now = read(await server.callTool("get_printer_status"));
       assert.equal(now.activeErrors, count > 256 ? "at least 256" : count);
-      if (count > 256) assert.match(now.activeErrorsNote, /too long to read completely/);
+      if (count > 256)
+        assert.match(now.activeErrorsNote, /too long to read completely \(5000 entries\)/);
       else assert.equal(now.activeErrorsNote, undefined);
     }
+  });
+
+  it("says so when it had to leave out part of what the printer sent", async () => {
+    const junk = Object.fromEntries(Array.from({ length: 512 }, (_, index) => [`x${index}`, 1]));
+    const status = fixture("h2d").pushall;
+    status.print.hms = [{ ...junk, attr: 50331904, code: 65543 }];
+    status.print.ams = { ...junk, ...status.print.ams };
+    status.print.device = { ...junk, ...status.print.device };
+    const printer = await printerWith(status);
+    const server = startServer(SERVER, printerSettings(printer));
+    await server.initialize();
+    const now = read(await server.callTool("get_printer_status"));
+    assert.equal(now.activeErrors, "at least 1");
+    assert.match(now.activeErrorsNote, /there may be more errors/);
+    assert.equal(now.nozzles.length, 2);
+    assert.match(now.nozzlesNote, /part of it was left out/);
+    const ams = read(await server.callTool("get_ams_status"));
+    assert.equal(ams.units.length, 2);
+    assert.match(ams.message, /part of it was left out/);
+    const errors = read(await server.callTool("get_printer_errors"));
+    assert.equal(errors.errors.length, 1);
+    assert.match(errors.message, /there may be more errors/);
+    assert.match(server.output.stderr, /Left \d+ entries out of an oversized report/);
+    assert.ok(!server.output.stderr.includes("x511"), "the log doesn't show what it was");
+
+    // Without a single readable alert, that still isn't "no errors".
+    const unknown = fixture("h2d").pushall;
+    unknown.print.hms = [{ ...junk, x512: 1 }];
+    const other = startServer(SERVER, printerSettings(await printerWith(unknown)));
+    await other.initialize();
+    assert.equal(read(await other.callTool("get_printer_status")).activeErrors, null);
+    const none = read(await other.callTool("get_printer_errors"));
+    assert.equal(none.errors, null);
+    assert.match(none.message, /isn't known whether there are errors/);
   });
 
   it("never shows the access code when the printer refuses it", async () => {

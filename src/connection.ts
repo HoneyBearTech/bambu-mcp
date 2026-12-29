@@ -8,6 +8,7 @@ import { BAMBU_CA_CERTIFICATES } from "./bambuCa.js";
 import type { PrinterConfig } from "./config.js";
 import { errorMessage, log } from "./log.js";
 import { isObject, type JsonObject } from "./json.js";
+import { INFO_FIELDS } from "./fields.js";
 import { mergeReport } from "./merge.js";
 import { hasStatus, isComplete, missingSections, type Section } from "./sections.js";
 
@@ -100,6 +101,10 @@ function describeMqttError(error: unknown): PrinterError {
     );
   }
   return new PrinterError(`The connection to the printer failed: ${errorMessage(error)}`);
+}
+
+function logDropped(count: number): void {
+  log(`Left ${count} entries out of an oversized report from the printer.`);
 }
 
 /**
@@ -394,15 +399,13 @@ export class PrinterConnection {
     if (!isObject(message)) return;
     const { print, info } = message;
     if (isObject(info) && info.command === "get_version" && Array.isArray(info.module)) {
-      this.#info = mergeReport({}, info);
+      this.#info = mergeReport({}, info, logDropped, INFO_FIELDS);
     }
     // Other commands are answers to other programs' requests, not status.
     if (!isObject(print)) return;
     if (print.command !== undefined && print.command !== "push_status") return;
     // Always merged, never replaced: no report is sure to hold everything.
-    this.#print = mergeReport(this.#print ?? {}, print, (count) =>
-      log(`Left ${count} entries out of an oversized report from the printer.`),
-    );
+    this.#print = mergeReport(this.#print ?? {}, print, logDropped);
     if (hasStatus(print)) this.#updatedAt = new Date();
   }
 

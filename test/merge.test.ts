@@ -9,21 +9,34 @@ import {
   MAX_STATUS_BYTES,
   mergeReport,
 } from "../src/merge.js";
-import { missingSections } from "../src/sections.js";
-import { parseAms, parseErrors, parseStatus } from "../src/status.js";
+import { PRINT_FIELDS } from "../src/fields.js";
+import { cutShort, missingSections } from "../src/sections.js";
+import { parseAms, parseErrors, parseStatus, readErrors } from "../src/status.js";
 import { fixture } from "./support/fakePrinter.js";
 
 const full = () => fixture("h2d").pushall.print;
+/** The top-level fields that the tools read. */
+const read = (report: object) =>
+  Object.fromEntries(Object.entries(report).filter(([name]) => Object.hasOwn(PRINT_FIELDS, name)));
+const junk = (count: number, from = 0) =>
+  Object.fromEntries(Array.from({ length: count }, (_, index) => [`junk${from + index}`, 1]));
+const cuts = (report: any) => [...cutShort(report).sections];
+const alert = { attr: 0x03000100, code: 0x00010007 };
 
 describe("merging updates", () => {
-  it("keeps every field the update doesn't mention", () => {
+  it("keeps every field the update doesn't mention, except those no tool reads", () => {
     const before = full();
-    const after = mergeReport(before, { mc_percent: 50, upload: { progress: 9 } });
-    assert.deepEqual(after, {
-      ...before,
+    const after = mergeReport(before, {
       mc_percent: 50,
-      upload: { ...before.upload, progress: 9 },
+      device: { cham_temp: 9 },
+      upload: { progress: 9 },
     });
+    assert.deepEqual(after, {
+      ...read(before),
+      mc_percent: 50,
+      device: { ...before.device, cham_temp: 9 },
+    });
+    assert.ok(!("upload" in after));
   });
 
   it("doesn't change its inputs", () => {
@@ -125,14 +138,61 @@ describe("merging updates", () => {
     assert.deepEqual(missingSections(replugged), ["AMS"], "its slots haven't been reported");
   });
 
-  it("limits the number of fields, but always keeps the ones the tools read", () => {
-    const junk = (from: number, count: number) =>
-      Object.fromEntries(Array.from({ length: count }, (_, index) => [`junk${from + index}`, 1]));
+  it("keeps the fields the tools read at every level, however much comes before them", () => {
+    const pad = (value: unknown): unknown => {
+      if (Array.isArray(value)) return value.map(pad);
+      if (!isObject(value)) return value;
+      const fields = Object.entries(value).map(([name, child]) => [name, pad(child)]);
+      return { ...junk(MAX_KEYS), ...Object.fromEntries(fields) };
+    };
+    for (const name of ["h2d", "h2d-external-spool"] as const) {
+      const report = { ...fixture(name).pushall.print, hms: [alert] };
+      let dropped = 0;
+      const after = mergeReport({}, pad(read(report)) as any, (count) => {
+        dropped = count;
+      });
+      assert.deepEqual(parseStatus(after), parseStatus(report));
+      assert.deepEqual(parseAms(after), parseAms(report));
+      assert.deepEqual(parseErrors(after), parseErrors(report));
+      assert.deepEqual(missingSections(after), []);
+      assert.ok(dropped > 0);
+      assert.deepEqual(cuts(after).sort(), ["AMS", "error list", "nozzles and tool head"]);
+    }
+  });
+
+  it("keeps an alert's codes when 512 other fields come first, and says it was cut", () => {
+    const after = mergeReport(full(), { hms: [{ ...junk(MAX_KEYS), ...alert }] });
+    assert.equal(parseErrors(after).length, 1);
+    assert.equal(Object.keys((after as any).hms[0]).length, MAX_KEYS);
+    assert.equal(readErrors(after).truncated, true);
+    // Until the printer states the list again, whatever else it reports.
+    const later = mergeReport(after, { mc_percent: 9 });
+    assert.equal(readErrors(later).truncated, true);
+    assert.equal(readErrors(mergeReport(later, { hms: [] })).truncated, false);
+  });
+
+  it("makes room for a field the tools read when an object is already full", () => {
+    const filled = mergeReport({}, { device: junk(MAX_KEYS) });
+    assert.deepEqual(cuts(filled), []);
+    const { extruder, nozzle } = full().device;
+    const after = mergeReport(filled, { device: { extruder, nozzle } });
+    assert.equal(parseStatus(after).nozzles.length, 2);
+    assert.equal(Object.keys((after as any).device).length, MAX_KEYS);
+    assert.deepEqual(cuts(after), ["nozzles and tool head"]);
+    // Cleared by a report that holds all of the section and fits.
+    const trimmed = mergeReport({ ...after, device: {} }, { device: { extruder, nozzle } });
+    assert.deepEqual(cuts(trimmed), []);
+    assert.deepEqual(cuts(mergeReport(after, { device: { extruder: { state: 2 } } })), [
+      "nozzles and tool head",
+    ]);
+  });
+
+  it("stays quick and small with endless new fields", () => {
     let report = {};
     let slowest = 0;
     let dropped = 0;
     for (let round = 0; round < 30; round++) {
-      const update = { ...junk(round * 70_000, 70_000), deep: junk(round * 1_000, 1_000) };
+      const update = { ...junk(70_000, round * 70_000), device: junk(1_000, round * 1_000) };
       const started = Date.now();
       report = mergeReport(report, update, (count) => {
         dropped += count;
@@ -140,32 +200,96 @@ describe("merging updates", () => {
       slowest = Math.max(slowest, Date.now() - started);
     }
     assert.ok(slowest < 5_000, `one merge took ${slowest} ms`);
-    assert.equal(Object.keys(report).length, MAX_KEYS);
-    assert.ok(dropped > 2_000_000);
-    const status = parseStatus(mergeReport(report, full()));
-    assert.equal(status.state, "printing");
-    assert.equal(status.nozzles.length, 2);
+    assert.deepEqual(Object.keys(report), ["device"]);
+    assert.equal(Object.keys((report as any).device).length, MAX_KEYS);
+    assert.equal(dropped, 30_000 - MAX_KEYS);
   });
 
-  it("limits the total size, dropping what the tools don't read first", () => {
-    const large = (name: string, count: number) =>
-      Object.fromEntries(
-        Array.from({ length: count }, (_, index) => [`${name}${index}`, "é".repeat(10_000)]),
-      );
+  const large = (count: number, size = 10_000) =>
+    Object.fromEntries(
+      Array.from({ length: count }, (_, index) => [`large${index}`, "é".repeat(size)]),
+    );
+  const size = (report: object) => Buffer.byteLength(JSON.stringify(report));
+
+  it("doesn't let data no tool reads crowd out an alert", () => {
+    // Three updates of a normal size that fill the cache to just under the limit, if kept.
+    let report = mergeReport({}, full());
+    const rest = MAX_STATUS_BYTES - size(full()) - 2 * 900_000 - 1_000;
+    for (const [name, bytes] of [
+      ["ipcam", 900_000],
+      ["lights_report", 900_000],
+      ["sdcard", rest],
+    ] as const) {
+      report = mergeReport(report, { [name]: { x: "x".repeat(bytes) } });
+    }
+    report = mergeReport(report, { hms: Array.from({ length: 200 }, () => alert) });
+    assert.equal(parseErrors(report).length, 200);
+    assert.equal(parseStatus(report).nozzles.length, 2);
+    assert.deepEqual(cuts(report), []);
+  });
+
+  it("gives up unread parts of what it holds before anything the tools read", () => {
+    let report = mergeReport({}, full());
+    const fill = { device: { junk: large(50) }, ams: { junk: large(50) } };
+    report = mergeReport(report, fill);
+    assert.ok(size(report) > MAX_STATUS_BYTES * 0.9);
     let dropped = 0;
-    const after = mergeReport(full(), large("junk", 200), (count) => {
+    report = mergeReport(report, { hms: [alert], vt_tray: { junk: large(10) } }, (count) => {
       dropped = count;
     });
-    assert.ok(Buffer.byteLength(JSON.stringify(after)) < MAX_STATUS_BYTES);
-    assert.ok(dropped >= 200);
-    assert.equal(parseStatus(after).nozzles.length, 2);
-    assert.throws(() => mergeReport(full(), { ipcam: large("x", 200) }), /too large to keep/);
+    assert.ok(size(report) <= MAX_STATUS_BYTES);
+    assert.ok(dropped > 0);
+    assert.equal(parseErrors(report).length, 1);
+    assert.equal(readErrors(report).truncated, false, "the error list itself is whole");
+    assert.equal(cuts(report).length, 1);
+    assert.deepEqual(parseStatus(report), parseStatus(full()));
+    assert.deepEqual(parseAms(report).units, parseAms(full()).units);
+  });
+
+  it("gives up whole fields when even the parts the tools read are too large, but never errors", () => {
+    const text = "é".repeat(250);
+    const tray = Array.from({ length: 256 }, (_, id) => ({
+      id,
+      tray_type: text,
+      tray_color: text,
+    }));
+    let report = mergeReport({}, { ...full(), hms: [alert] });
+    for (let id = 0; id < 12; id++) {
+      report = mergeReport(report, { ams: { ams: [{ id: String(id), tray }] } });
+      assert.ok(size(report) <= MAX_STATUS_BYTES);
+      assert.equal(parseErrors(report).length, 1);
+      assert.equal(readErrors(report).truncated, false);
+      assert.equal(parseStatus(report).nozzles.length, 2);
+    }
+    assert.ok(cuts(report).includes("AMS"));
+    // Errors that are too large themselves are cut, and marked.
+    const huge = Array.from({ length: 256 }, () => ({ ...alert, x: "x".repeat(10_000) }));
+    report = mergeReport(report, { hms: huge });
+    assert.ok(size(report) <= MAX_STATUS_BYTES);
+    assert.equal(parseErrors(report).length, 256);
+    assert.equal(readErrors(report).truncated, true);
+  });
+
+  it("knows whether the error list was really cut", () => {
+    const list = (length: number) => Array.from({ length }, () => alert);
+    for (const [length, sent] of [
+      [255, null],
+      [256, null],
+      [257, 257],
+    ] as const) {
+      const errors = readErrors(mergeReport(full(), { hms: list(length) }));
+      assert.equal(errors.faults.length, Math.min(length, 256));
+      assert.equal(errors.truncated, sent !== null, `${length} entries`);
+      assert.equal(errors.entriesSent, sent);
+    }
   });
 
   it("isn't confused by names that every object has", () => {
-    const after = mergeReport({}, { constructor: { a: 1 }, toString: 5 } as any);
-    assert.ok(isObject(after.constructor));
-    assert.deepEqual(Object.keys(after).sort(), ["constructor", "toString"]);
+    const odd = { constructor: { a: 1 }, toString: 5 } as any;
+    assert.deepEqual(Object.keys(mergeReport({}, odd)), []);
+    const { device } = mergeReport({}, { device: odd }) as any;
+    assert.ok(isObject(device.constructor));
+    assert.deepEqual(Object.keys(device).sort(), ["constructor", "toString"]);
   });
 
   it("keeps the spool when only its state changes and it is still there", () => {

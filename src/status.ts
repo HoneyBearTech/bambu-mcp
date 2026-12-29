@@ -1,5 +1,6 @@
+import type { RawInfo, RawPrint, RawTray } from "./fields.js";
 import { isObject, type JsonObject } from "./json.js";
-import { MAX_LIST_LENGTH } from "./merge.js";
+import { cutShort } from "./sections.js";
 import { STAGES } from "./stages.js";
 import { hasSpool, hexBit, hexBits, unitExists } from "./trays.js";
 
@@ -38,14 +39,9 @@ function text(value: unknown): string | null {
   return clean || null;
 }
 
-function at(source: unknown, ...path: string[]): unknown {
-  let value = source;
-  for (const key of path) value = isObject(value) ? value[key] : undefined;
-  return value;
-}
-
-function objects(value: unknown): JsonObject[] {
-  return Array.isArray(value) ? value.filter(isObject) : [];
+/** The entries of a list that really are objects. */
+function objects<Entry>(list: readonly Entry[] | undefined): Entry[] {
+  return Array.isArray(list) ? (list as Entry[]).filter((entry) => isObject(entry)) : [];
 }
 
 /** The H2D packs two temperatures into one number: low 16 bits current, high 16 bits target. */
@@ -95,14 +91,14 @@ export interface Nozzle {
   filamentFrom: FilamentSource | null;
 }
 
-function parseNozzles(print: JsonObject): Nozzle[] {
-  const hotends = objects(at(print, "device", "nozzle", "info"));
-  const state = whole(at(print, "device", "extruder", "state"));
+function parseNozzles(print: RawPrint): Nozzle[] {
+  const hotends = objects(print.device?.nozzle?.info);
+  const state = whole(print.device?.extruder?.state);
   // Bits 4-7: the nozzle in use. Anything but 0 or 1 means it is switching right now.
   const activeId = state === null ? null : (state >> 4) & 0xf;
 
   const nozzles: Nozzle[] = [];
-  for (const extruder of objects(at(print, "device", "extruder", "info"))) {
+  for (const extruder of objects(print.device?.extruder?.info)) {
     const id = whole(extruder.id);
     const side = id === null ? undefined : SIDES[id];
     if (id === null || !side || nozzles.some((nozzle) => nozzle.side === side)) continue;
@@ -145,8 +141,8 @@ const STATES: Record<string, string> = {
 
 const SPEEDS: Record<number, string> = { 1: "silent", 2: "standard", 3: "sport", 4: "ludicrous" };
 
-function parseToolHead(print: JsonObject): string | null {
-  const tool = at(print, "device", "ext_tool");
+function parseToolHead(print: RawPrint): string | null {
+  const tool = print.device?.ext_tool;
   if (!isObject(tool)) return null;
   const type = text(tool.type);
   const mounted = whole(tool.mount);
@@ -157,9 +153,9 @@ function parseToolHead(print: JsonObject): string | null {
 }
 
 /** What the printer is doing within the job, such as leveling the bed or changing filament. */
-function parseStage(print: JsonObject): string | null {
+function parseStage(print: RawPrint): string | null {
   // Newer firmware has `stage._id` in place of `stg_cur`.
-  const id = num(at(print, "stage", "_id")) ?? num(print.stg_cur);
+  const id = num(print.stage?._id) ?? num(print.stg_cur);
   if (id === null) {
     // A coarser field, whose numbers have no published meaning.
     const coarse = num(print.mc_print_stage);
@@ -187,7 +183,8 @@ export interface PrinterStatus {
   toolHead: string | null;
 }
 
-export function parseStatus(print: JsonObject): PrinterStatus {
+export function parseStatus(report: JsonObject): PrinterStatus {
+  const print: RawPrint = report;
   const state = text(print.gcode_state);
   const speed = whole(print.spd_lvl);
   const doorOpen = hexBit(print.stat, 23);
@@ -202,10 +199,10 @@ export function parseStatus(print: JsonObject): PrinterStatus {
     speed: speed === null ? null : (SPEEDS[speed] ?? `unknown (${speed})`),
     nozzles: parseNozzles(print),
     bed:
-      unpackTemperature(at(print, "device", "bed", "info", "temp")) ??
+      unpackTemperature(print.device?.bed?.info?.temp) ??
       plainTemperature(print.bed_temper, print.bed_target_temper),
     chamber:
-      unpackTemperature(at(print, "device", "ctc", "info", "temp")) ??
+      unpackTemperature(print.device?.ctc?.info?.temp) ??
       plainTemperature(print.chamber_temper, undefined),
     door: doorOpen === null ? null : doorOpen ? "open" : "closed",
     toolHead: parseToolHead(print),
@@ -250,7 +247,7 @@ export interface AmsStatus {
 
 const AMS_MODELS: Record<number, string> = { 1: "AMS", 2: "AMS lite", 3: "AMS 2 Pro", 4: "AMS HT" };
 
-function parseSpool(tray: JsonObject): Spool | null {
+function parseSpool(tray: RawTray): Spool | null {
   const color = text(tray.tray_color);
   const remaining = num(tray.remain);
   const spool: Spool = {
@@ -267,11 +264,13 @@ function parseSpool(tray: JsonObject): Spool | null {
 }
 
 /** Without a Bambu tag on the spool, the amount left is always reported as 0. */
-function hasTag(tray: JsonObject): boolean {
+function hasTag(tray: RawTray): boolean {
   return typeof tray.tag_uid !== "string" || !/^0*$/.test(tray.tag_uid);
 }
 
-function parseUnit(unit: JsonObject, id: number, trayBits: unknown): AmsUnit {
+type RawUnit = NonNullable<NonNullable<RawPrint["ams"]>["ams"]>[number];
+
+function parseUnit(unit: RawUnit, id: number, trayBits: unknown): AmsUnit {
   const info = hexBits(typeof unit.info === "number" ? unit.info.toString(16) : unit.info);
   const modelCode = info === null ? null : Number(info & 0xfn);
   // Bits 8-11: which nozzle this unit feeds; 14 means a switch can send it to either.
@@ -297,17 +296,18 @@ function parseUnit(unit: JsonObject, id: number, trayBits: unknown): AmsUnit {
   };
 }
 
-export function parseAms(print: JsonObject): AmsStatus {
+export function parseAms(report: JsonObject): AmsStatus {
+  const print: RawPrint = report;
   const units: AmsUnit[] = [];
-  for (const unit of objects(at(print, "ams", "ams"))) {
+  for (const unit of objects(print.ams?.ams)) {
     const id = whole(unit.id);
     if (id === null || id > 253) continue;
-    if (unitExists(at(print, "ams", "ams_exist_bits"), id) === false) continue;
-    units.push(parseUnit(unit, id, at(print, "ams", "tray_exist_bits")));
+    if (unitExists(print.ams?.ams_exist_bits, id) === false) continue;
+    units.push(parseUnit(unit, id, print.ams?.tray_exist_bits));
   }
 
   const slots = objects(print.vir_slot);
-  const externals = slots.length > 0 ? slots : objects([print.vt_tray]);
+  const externals = slots.length > 0 ? slots : objects(print.vt_tray ? [print.vt_tray] : []);
   const externalSpools: AmsStatus["externalSpools"] = [];
   for (const tray of externals) {
     const id = whole(tray.id);
@@ -321,7 +321,7 @@ export function parseAms(print: JsonObject): AmsStatus {
     });
   }
   return {
-    reported: Array.isArray(at(print, "ams", "ams")),
+    reported: Array.isArray(print.ams?.ams),
     units,
     externalSpools,
     nozzles: parseNozzles(print).map(({ side, filamentFrom }) => ({ side, filamentFrom })),
@@ -335,7 +335,9 @@ export interface PrinterInfo {
   developerMode: boolean | null;
 }
 
-export function parseInfo(print: JsonObject, info: JsonObject | undefined): PrinterInfo {
+export function parseInfo(report: JsonObject, reply: JsonObject | undefined): PrinterInfo {
+  const print: RawPrint = report;
+  const info: RawInfo | undefined = reply;
   const main = objects(info?.module).find((module) => module.name === "ota");
   // Bit 29 set: the printer only obeys signed commands, so Developer Mode is off.
   const mustBeSigned = hexBit(print.fun, 29);
@@ -383,7 +385,8 @@ export function healthAlertUrl(code: string): string {
   return url.href;
 }
 
-export function parseErrors(print: JsonObject): PrinterFault[] {
+export function parseErrors(report: JsonObject): PrinterFault[] {
+  const print: RawPrint = report;
   const errors: PrinterFault[] = [];
   const printError = uint32(print.print_error);
   if (printError) {
@@ -413,14 +416,18 @@ export interface ErrorReport {
   faults: PrinterFault[];
   /** False until the printer has sent its error list: no faults then means nothing. */
   listReported: boolean;
-  /** True when the list was cut, so there may be more faults than these. */
+  /** True when the size limits left something out, so there may be more faults than these. */
   truncated: boolean;
+  /** How many entries the printer's list had, when that was more than we keep. */
+  entriesSent: number | null;
 }
 
 export function readErrors(print: JsonObject): ErrorReport {
+  const { sections, errorsSent } = cutShort(print);
   return {
     faults: parseErrors(print),
     listReported: Array.isArray(print.hms),
-    truncated: Array.isArray(print.hms) && print.hms.length >= MAX_LIST_LENGTH,
+    truncated: sections.has("error list"),
+    entriesSent: errorsSent,
   };
 }

@@ -1,5 +1,6 @@
+import { PRINT_FIELDS, type RawPrint } from "./fields.js";
 import { isObject, type JsonObject } from "./json.js";
-import { unitExists } from "./trays.js";
+import { byId, hexBits, POSSIBLE_UNITS, unitExists } from "./trays.js";
 
 /**
  * Fields that say something about the printer. A message without any of them
@@ -7,50 +8,26 @@ import { unitExists } from "./trays.js";
  * hold is still right. An unknown field doesn't count either: the worst that
  * can happen is that the server asks the printer once more.
  */
-export const STATUS_FIELDS: ReadonlySet<string> = new Set([
-  "ams",
+const STATUS_FIELDS: ReadonlySet<string> = new Set([
+  ...Object.keys(PRINT_FIELDS),
+  // No tool reads these, but they do show that the printer is reporting its status.
   "ams_rfid_status",
   "ams_status",
-  "bed_target_temper",
-  "bed_temper",
   "big_fan1_speed",
   "big_fan2_speed",
-  "chamber_temper",
   "cooling_fan_speed",
-  "device",
   "fan_gear",
-  "fun",
-  "gcode_file",
   "gcode_file_prepare_percent",
-  "gcode_state",
   "heatbreak_fan_speed",
-  "hms",
   "home_flag",
   "hw_switch_state",
   "ipcam",
-  "layer_num",
   "lights_report",
-  "mc_percent",
-  "mc_print_stage",
   "mc_print_sub_stage",
-  "mc_remaining_time",
-  "nozzle_diameter",
-  "nozzle_target_temper",
-  "nozzle_temper",
-  "nozzle_type",
-  "print_error",
   "print_type",
   "sdcard",
-  "spd_lvl",
   "spd_mag",
-  "stage",
-  "stat",
   "stg",
-  "stg_cur",
-  "subtask_name",
-  "total_layer_num",
-  "vir_slot",
-  "vt_tray",
   "wifi_signal",
 ]);
 
@@ -63,27 +40,86 @@ export function hasStatus(report: JsonObject): boolean {
 
 export type Section = "job status" | "error list" | "AMS" | "nozzles and tool head";
 
+/** The top-level fields of the sections that can be cut short. */
+export const SECTION_OF: ReadonlyMap<string, Section> = new Map<keyof RawPrint, Section>([
+  ["hms", "error list"],
+  ["print_error", "error list"],
+  ["ams", "AMS"],
+  ["vir_slot", "AMS"],
+  ["vt_tray", "AMS"],
+  ["device", "nozzles and tool head"],
+]);
+
+export const ERROR_FIELDS: ReadonlySet<string> = new Set(
+  [...SECTION_OF].filter(([, section]) => section === "error list").map(([name]) => name),
+);
+
 const isReported = (value: unknown) => typeof value === "string" || typeof value === "number";
 
-function hasAms({ ams }: JsonObject): boolean {
-  if (!isObject(ams) || !Array.isArray(ams.ams)) return false;
+function hasAms({ ams }: RawPrint): boolean {
+  if (!Array.isArray(ams?.ams)) return false;
   // Every plugged-in unit must be there with its slots, not only the one that changed first.
-  const complete = new Set(
-    ams.ams.filter((unit) => isObject(unit) && Array.isArray(unit.tray)).map((unit) => +unit.id),
-  );
-  const possible = [0, 1, 2, 3, ...Array.from({ length: 8 }, (_, index) => 128 + index)];
-  return (
-    complete.size === ams.ams.length &&
-    possible.every((id) => !unitExists(ams.ams_exist_bits, id) || complete.has(id))
-  );
+  const units = byId(ams.ams);
+  if (units.size !== ams.ams.length) return false;
+  if ([...units.values()].some((unit) => !Array.isArray(unit.tray))) return false;
+  return POSSIBLE_UNITS.every((id) => !unitExists(ams.ams_exist_bits, id) || units.has(id));
 }
 
-function hasNozzles({ device }: JsonObject): boolean {
-  const extruder = isObject(device) ? device.extruder : undefined;
-  if (!isObject(extruder) || !Array.isArray(extruder.info)) return false;
+function hasNozzles({ device }: RawPrint): boolean {
+  const extruder = device?.extruder;
+  if (!Array.isArray(extruder?.info)) return false;
   // The low 4 bits of `state` count the nozzles. An H2D has two.
   const count = typeof extruder.state === "number" ? extruder.state & 0xf : 2;
   return extruder.info.filter((entry) => isObject(entry) && "temp" in entry).length >= count;
+}
+
+/** Not a string key, so nothing the printer sends can set or change it. */
+const CUT_SHORT = Symbol("cut short");
+
+export interface CutShort {
+  /** Sections the size limits took something from, so there may be more than we hold. */
+  sections: ReadonlySet<Section>;
+  /** How many error entries the printer sent, when that was more than we keep. */
+  errorsSent: number | null;
+}
+
+const NOTHING_CUT: CutShort = { sections: new Set(), errorsSent: null };
+
+export function cutShort(print: JsonObject): CutShort {
+  return (print as { [CUT_SHORT]?: CutShort })[CUT_SHORT] ?? NOTHING_CUT;
+}
+
+/** Does this one report state the whole section, so that nothing left out earlier still matters? */
+function statesAll(section: Section, update: RawPrint): boolean {
+  if (section === "error list") return Array.isArray(update.hms);
+  if (section === "AMS") {
+    // Without the presence bits, a report may cover just the unit that changed.
+    const { ams } = update;
+    return (
+      hexBits(ams?.ams_exist_bits) !== null &&
+      hexBits(ams?.tray_exist_bits) !== null &&
+      hasAms(update)
+    );
+  }
+  return hasNozzles(update) && Array.isArray(update.device?.nozzle?.info);
+}
+
+/** Remembers with a merged status which sections were cut, until the printer states them in full again. */
+export function noteCuts(
+  merged: JsonObject,
+  update: JsonObject,
+  cutNow: ReadonlySet<Section>,
+): JsonObject {
+  const before = cutShort(merged);
+  const kept = [...before.sections].filter((section) => !statesAll(section, update));
+  const sections = new Set([...kept, ...cutNow]);
+  const { [CUT_SHORT]: _, ...result } = merged as JsonObject & { [CUT_SHORT]?: CutShort };
+  if (sections.size === 0) return result;
+  const { hms } = merged;
+  const sent = Array.isArray(update.hms) ? update.hms.length : null;
+  const errorsSent =
+    sent === null ? before.errorsSent : Array.isArray(hms) && sent > hms.length ? sent : null;
+  return Object.assign(result, { [CUT_SHORT]: { sections, errorsSent } satisfies CutShort });
 }
 
 /**

@@ -1,4 +1,5 @@
 import type { PrinterSnapshot } from "./connection.js";
+import { cutShort } from "./sections.js";
 import {
   parseAms,
   parseInfo,
@@ -59,7 +60,11 @@ export function summarize({ print, info, missing }: PrinterSnapshot): string {
         `External spool (${external.feedsNozzle}): ${spool(external.spool, external.empty)}`,
     ),
     ...(listReported ? [] : ["Error list:     not reported yet"]),
-    ...(faults.length > 0 ? ["Errors:"] : listReported ? ["Errors:         none"] : []),
+    ...(faults.length > 0
+      ? ["Errors:"]
+      : listReported && !truncated
+        ? ["Errors:         none"]
+        : []),
     ...faults
       .slice(0, MAX_ERRORS)
       .map((error) => `  ${error.code} (${error.severity ?? error.kind}): ${error.link}`),
@@ -67,6 +72,10 @@ export function summarize({ print, info, missing }: PrinterSnapshot): string {
   if (faults.length > MAX_ERRORS) {
     const left = faults.length - MAX_ERRORS;
     lines.push(`  and ${truncated ? "at least " : ""}${left} more`);
+  }
+  const cut = [...cutShort(print).sections];
+  if (cut.length > 0) {
+    lines.push(`Too large to keep completely, so there may be more: ${cut.join(", ")}.`);
   }
   if (missing.length > 0) lines.push(`Not reported by the printer yet: ${missing.join(", ")}.`);
   return lines.join("\n");

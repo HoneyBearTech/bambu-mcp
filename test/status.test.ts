@@ -10,6 +10,7 @@ import {
   PRINT_ERROR_LIST_URL,
   unpackTemperature,
 } from "../src/status.js";
+import { mergeReport } from "../src/merge.js";
 import { summarize } from "../src/summary.js";
 import { fixture } from "./support/fakePrinter.js";
 
@@ -312,6 +313,24 @@ describe("printer information", () => {
     assert.equal(mode("0"), true);
     assert.equal(mode(""), null);
     assert.equal(mode(undefined), null);
+  });
+});
+
+describe("the printed summary", () => {
+  it("never says there are no errors when part of the list was left out", () => {
+    const show = (hms: object[]) =>
+      summarize({
+        print: mergeReport({}, { ...laser().pushall.print, hms }),
+        info: undefined,
+        missing: [],
+        updatedAt: new Date(),
+        stale: false,
+      });
+    const junk = Object.fromEntries(Array.from({ length: 513 }, (_, index) => [`x${index}`, 1]));
+    assert.match(show([]), /Errors: +none/);
+    assert.doesNotMatch(show([]), /Too large/);
+    assert.doesNotMatch(show([junk]), /Errors: +none/);
+    assert.match(show([junk]), /Too large to keep completely.*: error list\./);
   });
 });
 

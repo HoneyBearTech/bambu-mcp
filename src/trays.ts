@@ -1,3 +1,4 @@
+import type { RawPrint, RawTray } from "./fields.js";
 import { isObject, type JsonObject } from "./json.js";
 
 // Whether an AMS slot holds a spool is reported in three ways, not always
@@ -7,9 +8,9 @@ import { isObject, type JsonObject } from "./json.js";
 
 /** Not a string key, so nothing the printer sends can set or change it. */
 const HAS_SPOOL = Symbol("has spool");
-type Tray = JsonObject & { [HAS_SPOOL]?: boolean };
+type Tray = RawTray & { [HAS_SPOOL]?: boolean };
 
-const FILAMENT_FIELDS = ["tray_type", "tray_color", "tray_sub_brands", "tray_info_idx"];
+const FILAMENT_FIELDS = ["tray_type", "tray_color", "tray_sub_brands", "tray_info_idx"] as const;
 
 /** Flag fields are hex strings that can be longer than 32 bits. */
 export function hexBits(value: unknown): bigint | null {
@@ -23,7 +24,7 @@ export function hexBit(value: unknown, bit: number): boolean | null {
   return bits === null ? null : ((bits >> BigInt(bit)) & 1n) === 1n;
 }
 
-function idNumber(entry: JsonObject): number | null {
+function idNumber(entry: { readonly id?: unknown }): number | null {
   const id = typeof entry.id === "string" && entry.id ? Number(entry.id) : entry.id;
   return typeof id === "number" && Number.isInteger(id) && id >= 0 && id <= 255 ? id : null;
 }
@@ -33,9 +34,19 @@ export function unitExists(existBits: unknown, unitId: number): boolean | null {
   return hexBit(existBits, unitId >= 128 ? 4 + (unitId - 128) : unitId);
 }
 
+/** Every id an AMS unit can have. */
+export const POSSIBLE_UNITS: readonly number[] = [
+  0, 1, 2, 3, 128, 129, 130, 131, 132, 133, 134, 135,
+];
+
+/** Do the presence bits say there is a spool in this slot? */
+export function slotOccupied(presenceBits: unknown, unitId: number, slot: number): boolean | null {
+  return hexBit(presenceBits, unitId >= 128 ? 16 + (unitId - 128) + slot : unitId * 4 + slot);
+}
+
 /** What one report says about a slot, or null when it says nothing. */
 function reportedPresence(
-  tray: JsonObject | undefined,
+  tray: RawTray | undefined,
   presenceBits: unknown,
   unitId: number,
   slot: number,
@@ -43,7 +54,7 @@ function reportedPresence(
   // Bit 0 of `state` is set while there is a spool in the slot.
   const state = typeof tray?.state === "string" ? Number(tray.state) : tray?.state;
   if (typeof state === "number" && Number.isInteger(state)) return (state & 1) === 1;
-  const bit = hexBit(presenceBits, unitId >= 128 ? 16 + (unitId - 128) + slot : unitId * 4 + slot);
+  const bit = slotOccupied(presenceBits, unitId, slot);
   if (bit !== null) return bit;
   if (!tray) return null;
   const hasDetails = FILAMENT_FIELDS.some((field) => {
@@ -57,7 +68,7 @@ function reportedPresence(
 
 /** Whether a slot holds a spool, from a merged status or straight from a single report. */
 export function hasSpool(
-  tray: JsonObject,
+  tray: RawTray,
   presenceBits: unknown,
   unitId: number,
   slot: number,
@@ -65,9 +76,12 @@ export function hasSpool(
   return (tray as Tray)[HAS_SPOOL] ?? reportedPresence(tray, presenceBits, unitId, slot) ?? false;
 }
 
-function byId(list: unknown): Map<number, JsonObject> {
-  const result = new Map<number, JsonObject>();
-  for (const entry of Array.isArray(list) ? list : []) {
+/** The entries of a list that have a usable id. */
+export function byId<Entry extends { readonly id?: unknown }>(
+  list: readonly Entry[] | undefined,
+): Map<number, Entry> {
+  const result = new Map<number, Entry>();
+  for (const entry of Array.isArray(list) ? (list as readonly Entry[]) : []) {
     const id = isObject(entry) ? idNumber(entry) : null;
     if (id !== null) result.set(id, entry);
   }
@@ -80,7 +94,7 @@ function byId(list: unknown): Map<number, JsonObject> {
  */
 export function settleAms(merged: JsonObject, update: JsonObject): JsonObject {
   const { ams } = merged;
-  const news = update.ams;
+  const news = (update as RawPrint).ams;
   if (!isObject(ams) || !Array.isArray(ams.ams) || !isObject(news)) return merged;
 
   const updatedUnits = byId(news.ams);

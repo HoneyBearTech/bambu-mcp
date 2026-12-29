@@ -4,7 +4,8 @@ import { ConfigError, isTlsVerifySkipped, TLS_SKIP_WARNING } from "./config.js";
 import { type PrinterConnection, PrinterError, type PrinterSnapshot } from "./connection.js";
 import { errorMessage, log, redact } from "./log.js";
 import type { JsonObject } from "./json.js";
-import { parseAms, parseInfo, parseStatus, readErrors } from "./status.js";
+import { cutShort } from "./sections.js";
+import { type ErrorReport, parseAms, parseInfo, parseStatus, readErrors } from "./status.js";
 
 /** Gives the one connection, or throws a ConfigError when settings are missing. */
 export type GetConnection = () => PrinterConnection;
@@ -18,32 +19,56 @@ const NO_AMS_DATA =
 const NO_ERROR_LIST =
   "The printer hasn't reported its error list yet, so it isn't known whether there are (more) errors.";
 
+const AMS_CUT =
+  "The printer sent too much AMS data to keep, and part of it was left out. There may be more units or spools.";
+
+const NOZZLES_CUT =
+  "The printer sent too much data about its nozzles and tool head to keep, and part of it was left " +
+  "out. There may be more nozzles.";
+
+/** Why the errors we know of may not be all of them, or null when they are. */
+function errorsNote({ listReported, truncated, entriesSent, faults }: ErrorReport): string | null {
+  if (truncated) {
+    const size = entriesSent === null ? "" : ` (${entriesSent} entries)`;
+    return (
+      `The printer's error list was too long to read completely${size}, so ` +
+      (faults.length > 0 ? "there may be more errors." : "it isn't known whether there are errors.")
+    );
+  }
+  return listReported ? null : NO_ERROR_LIST;
+}
+
 /** How many errors are active, without ever calling an unknown number zero. */
 function errorCount(print: JsonObject): object {
-  const { faults, listReported, truncated } = readErrors(print);
-  if (!listReported) {
-    return {
-      activeErrors: faults.length > 0 ? `at least ${faults.length}` : null,
-      activeErrorsNote: NO_ERROR_LIST,
-    };
-  }
-  if (!truncated) return { activeErrors: faults.length };
-  return {
-    activeErrors: `at least ${faults.length}`,
-    activeErrorsNote: "The printer's error list was too long to read completely.",
-  };
+  const report = readErrors(print);
+  const count = report.faults.length;
+  const activeErrorsNote = errorsNote(report);
+  if (activeErrorsNote === null) return { activeErrors: count };
+  return { activeErrors: count > 0 ? `at least ${count}` : null, activeErrorsNote };
 }
 
 function errorList(print: JsonObject): object {
-  const { faults, listReported, truncated } = readErrors(print);
+  const report = readErrors(print);
+  const { faults, truncated } = report;
+  const message = errorsNote(report);
   const left = faults.length - MAX_ERRORS;
   return {
-    ...(listReported ? {} : { message: NO_ERROR_LIST }),
-    errors: listReported || faults.length > 0 ? faults.slice(0, MAX_ERRORS) : null,
+    ...(message === null ? {} : { message }),
+    errors: message === null || faults.length > 0 ? faults.slice(0, MAX_ERRORS) : null,
     ...(left > 0
       ? { leftOut: `${truncated ? "At least " : ""}${left} more errors are not listed here.` }
       : {}),
   };
+}
+
+function nozzlesNote(print: JsonObject): object {
+  return cutShort(print).sections.has("nozzles and tool head") ? { nozzlesNote: NOZZLES_CUT } : {};
+}
+
+function amsStatus(print: JsonObject): object {
+  const { reported, ...ams } = parseAms(print);
+  const message = cutShort(print).sections.has("AMS") ? AMS_CUT : reported ? null : NO_AMS_DATA;
+  return { ...(message === null ? {} : { message }), ...ams, ...nozzlesNote(print) };
 }
 
 function describeProblem(error: unknown): string {
@@ -110,7 +135,7 @@ export function registerTools(server: McpServer, getConnection: GetConnection): 
     "What the Bambu Lab H2D is doing right now: job, stage, progress, layer, minutes left, speed, the " +
       "temperatures of both nozzles, the bed and the chamber (in °C, current and target; target 0 " +
       "means off), the door and the mounted tool head. Null means the printer didn't report it. Read-only.",
-    ({ print }) => ({ ...parseStatus(print), ...errorCount(print) }),
+    ({ print }) => ({ ...parseStatus(print), ...nozzlesNote(print), ...errorCount(print) }),
   );
 
   register(
@@ -119,18 +144,15 @@ export function registerTools(server: McpServer, getConnection: GetConnection): 
     "The filament units (AMS, AMS 2 Pro, AMS HT) and external spools of the Bambu Lab H2D: type, " +
       "color, amount left, humidity as the printer reports it (level 1 = wet to 5 = dry), and which " +
       "nozzle each one feeds. Read-only.",
-    ({ print }) => {
-      const { reported, ...ams } = parseAms(print);
-      return { ...(reported ? {} : { message: NO_AMS_DATA }), ...ams };
-    },
+    ({ print }) => amsStatus(print),
   );
 
   register(
     "get_printer_errors",
     "Printer errors",
     "The Bambu Lab H2D's active error codes, each with a link to look it up on Bambu Lab's support " +
-      "site. An empty list means no active errors; null means the printer hasn't reported them yet. " +
-      "Read-only.",
+      "site. An empty list means no active errors; null means it isn't known whether there are any; " +
+      "`message` then says why. Read-only.",
     ({ print }) => errorList(print),
   );
 
