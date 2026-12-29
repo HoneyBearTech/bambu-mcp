@@ -38,7 +38,8 @@ function checkDepth(value: unknown, depth: number): void {
 
 /**
  * Entries with an id that no tool shows aren't kept: they could only crowd out
- * the real ones. Ids are sometimes numbers and sometimes strings: 0, "0" and "00" are the same.
+ * the real ones. Ids are sometimes numbers and sometimes strings: 0, "0" and "00" are the same,
+ * and the number is what is kept.
  */
 function mergeListById(
   previous: unknown[],
@@ -62,7 +63,10 @@ function mergeListById(
   for (const entry of update.slice(0, MAX_LIST_LENGTH)) {
     const id = shownId(entry, ids, place);
     if (id === null || !isObject(entry)) continue;
-    byId.set(id, mergeObject(byId.get(id) ?? {}, entry, shape, entryIn(place, id), losses));
+    byId.set(
+      id,
+      mergeObject(byId.get(id) ?? {}, { ...entry, id }, shape, entryIn(place, id), losses),
+    );
   }
   for (const entry of update.slice(MAX_LIST_LENGTH)) {
     losses.dropped += 1;

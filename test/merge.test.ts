@@ -440,6 +440,44 @@ describe("merging updates", () => {
     });
   });
 
+  it("keeps ids as numbers, whatever the text they came as", () => {
+    const { device } = full();
+    const [right, left] = device.extruder.info;
+    const long = `${"0".repeat(256)}1`;
+    let report = mergeReport({}, full());
+    // Together more than 2 MB, which used to have every long text cut, ids included.
+    const text = "x".repeat(800_000);
+    for (const more of [
+      { ext_tool: { type: text } },
+      { nozzle: { info: [{ id: 0, type: text }] } },
+      { nozzle: { info: [{ id: 1, type: text }] } },
+    ]) {
+      report = mergeReport(report, {
+        device: { extruder: { info: [{ ...left, id: long }] }, ...more },
+      });
+    }
+    const { nozzles } = parseStatus(report);
+    assert.deepEqual(
+      nozzles.map(({ side, temperature }) => [side, temperature!.currentC]),
+      [
+        ["right", 245],
+        ["left", 47],
+      ],
+    );
+    const spools = mergeReport(
+      {},
+      {
+        device: { extruder: { info: [right] }, nozzle: { info: [{ id: "01" }] } },
+        ams: { ams: [{ id: "0128", tray: [{ id: "00" }] }] },
+        vir_slot: [{ id: "254" }],
+      },
+    ) as any;
+    assert.equal(spools.device.nozzle.info[0].id, 1);
+    assert.equal(spools.ams.ams[0].id, 128);
+    assert.equal(spools.ams.ams[0].tray[0].id, 0);
+    assert.equal(spools.vir_slot[0].id, 254);
+  });
+
   it("never takes an unreadable id for a real part", () => {
     for (const id of [
       " ",
