@@ -308,6 +308,23 @@ describe("merging updates", () => {
     assert.equal(after.vt_tray.tray_type, text.slice(0, 256));
   });
 
+  it("isn't slowed down by many names for the same AMS unit", () => {
+    const tray = Array.from({ length: 110_000 }, () => ({ id: 0 }));
+    const units = Array.from({ length: 256 }, (_, index) => ({
+      id: "0".repeat(index + 1),
+      tray: [{ id: "0" }],
+    }));
+    let report = mergeReport({}, { ams: { ams: units } });
+    const time = (update: object) => {
+      const started = performance.now();
+      report = mergeReport(report, update as any);
+      return performance.now() - started;
+    };
+    const once = Math.min(...[1, 2, 3].map(() => time({ ams: { ams: [{ id: "0", tray }] } })));
+    assert.ok(once < 500, `one merge took ${once} ms`);
+    assert.equal((report as any).ams.ams.length, 1, "they are one unit");
+  });
+
   it("knows whether the error list was really cut", () => {
     const list = (length: number) => Array.from({ length }, () => alert);
     for (const [length, sent] of [

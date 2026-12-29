@@ -7,7 +7,7 @@ import {
 } from "./fields.js";
 import { isObject, type JsonObject } from "./json.js";
 import { ERROR_FIELDS, noteCuts, SECTION_OF, type Section } from "./sections.js";
-import { settleAms } from "./trays.js";
+import { idNumber, settleAms } from "./trays.js";
 
 // Real reports are about 7 levels deep, with around 100 fields, lists of a few
 // dozen entries and 20 kB in all. The limits only stop a broken or hostile
@@ -40,12 +40,11 @@ function checkDepth(value: unknown, depth: number): void {
   for (const child of Object.values(value)) checkDepth(child, depth + 1);
 }
 
-/** Entries' ids are sometimes numbers and sometimes strings ("0"). */
+/** Entries' ids are sometimes numbers and sometimes strings: 0, "0" and "00" are the same entry. */
 function idOf(entry: unknown): string | undefined {
   if (!isObject(entry)) return undefined;
-  return typeof entry.id === "string" || typeof entry.id === "number"
-    ? String(entry.id)
-    : undefined;
+  const id = idNumber(entry) ?? entry.id;
+  return typeof id === "string" || typeof id === "number" ? String(id) : undefined;
 }
 
 function firstEntries(list: unknown[], tally: Tally): unknown[] {

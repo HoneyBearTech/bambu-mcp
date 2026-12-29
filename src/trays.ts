@@ -24,7 +24,8 @@ export function hexBit(value: unknown, bit: number): boolean | null {
   return bits === null ? null : ((bits >> BigInt(bit)) & 1n) === 1n;
 }
 
-function idNumber(entry: { readonly id?: unknown }): number | null {
+/** An entry's id as a number, or null when it can't be the id of a real part. */
+export function idNumber(entry: { readonly id?: unknown }): number | null {
   const id = typeof entry.id === "string" && entry.id ? Number(entry.id) : entry.id;
   return typeof id === "number" && Number.isInteger(id) && id >= 0 && id <= 255 ? id : null;
 }
