@@ -26,6 +26,24 @@ function isExact(value: number, source: string): boolean {
   return source.length <= MAX_NUMBER_LENGTH && decimal(String(value)) === decimal(source);
 }
 
+/** How many levels a report may have. Real ones have about 7. */
+export const MAX_DEPTH = 32;
+
+/** Throws when a value has more levels than this below it. */
+export function checkDepth(value: unknown, levels: number): void {
+  if (levels < 0) throw new Error("the report is nested too deeply");
+  // A number that is kept as it was written is a single value, not an object.
+  if (typeof value !== "object" || value === null || JSON.isRawJSON(value)) return;
+  for (const child of Object.values(value)) checkDepth(child, levels - 1);
+}
+
+/**
+ * Whether a number in this JSON could be one that reading rounds. Numbers of up to
+ * 15 digits without an exponent never are. It also finds such digits in texts,
+ * which only costs time.
+ */
+const MAY_ROUND = /[\d.]{16}|\d[eE][+-]?\d/;
+
 /**
  * Reads JSON without ever rounding a number to another: 196618.00000000001 would
  * become a valid code, and 1e-400 would become 0. Such a number becomes a
@@ -33,6 +51,12 @@ function isExact(value: number, source: string): boolean {
  * JSON can pass for one. Ordinary decimals, such as 24.6, stay numbers.
  */
 export function parseJson(text: string): unknown {
+  const message: unknown = JSON.parse(text);
+  // Looking at every number is slow for a large message, and rarely needed.
+  if (!MAY_ROUND.test(text)) return message;
+  // The second reading goes through the levels by recursion, unlike the first, so
+  // this comes before it. The report itself is one level down in the message.
+  checkDepth(message, MAX_DEPTH + 1);
   return JSON.parse(text, (_key, value, { source }) => {
     if (typeof value !== "number") return value;
     // Every number has a source. Without one there is no telling whether it is right.

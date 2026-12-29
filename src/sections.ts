@@ -154,6 +154,14 @@ export function noteCuts(
 }
 
 /**
+ * For after a message that had to be refused. It may have held a new error, so the
+ * errors we hold may not be all of them, until the printer has sent them again.
+ */
+export function noteUnreadErrors(print: JsonObject): JsonObject {
+  return noteCuts(print, {}, new Set([...cutsOf(print).paths, "hms[]", "print_error"]));
+}
+
+/**
  * The parts the printer hasn't reported since we connected. The status is only
  * ever added to while connected, so what it holds is what has been received.
  */

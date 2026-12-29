@@ -1,7 +1,7 @@
 import "./setup.js";
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
-import { isObject, parseJson } from "../src/json.js";
+import { describe, it, mock } from "node:test";
+import { checkDepth, isObject, MAX_DEPTH, parseJson } from "../src/json.js";
 import { mergeReport } from "../src/merge.js";
 import { parseInfo, parseStatus, readErrors } from "../src/status.js";
 
@@ -40,6 +40,49 @@ describe("reading numbers", () => {
       assert.ok(JSON.isRawJSON(one(source)), source.slice(0, 30));
       assert.equal(one(source).rawJSON, source);
       assert.ok(!isObject(one(source)));
+    }
+  });
+
+  it("looks at every number only when one could be rounded, and never misses one", () => {
+    const parse = mock.method(JSON, "parse");
+    const readings = (source: string) => {
+      const before = parse.mock.callCount();
+      one(source);
+      return parse.mock.callCount() - before;
+    };
+    try {
+      for (const source of ["24.6", "4294967295", "123456789012345", "0.1234567890123", "[1,2]"]) {
+        assert.equal(readings(source), 1, source);
+      }
+      for (const source of ["1e3", "1E-400", "1234567890123456", "196618.0000000001"]) {
+        assert.equal(readings(source), 2, source);
+      }
+    } finally {
+      parse.mock.restore();
+    }
+    // Any number that rounds must be found, wherever its point is.
+    for (let digits = 1; digits <= 20; digits++) {
+      for (let point = 1; point <= digits; point++) {
+        const all = `${"9".repeat(digits - 1)}7`;
+        const source = point === digits ? all : `${all.slice(0, point)}.${all.slice(point)}`;
+        const rounds = !String(Number(source)).startsWith(source);
+        assert.equal(JSON.isRawJSON(one(source)), rounds, source);
+      }
+    }
+  });
+
+  it("refuses to look at numbers in something nested very deeply", () => {
+    const nested = (levels: number, inner: string) =>
+      `{"x":${"[".repeat(levels)}${inner}${"]".repeat(levels)}}`;
+    assert.throws(() => parseJson(nested(100_000, "1e-400")), /nested too deeply/);
+    assert.doesNotThrow(() => parseJson(nested(MAX_DEPTH, "1e-400")));
+  });
+
+  it("counts a kept number as a single value, not as another level", () => {
+    const nested = (inner: string) => one("[".repeat(3) + inner + "]".repeat(3));
+    for (const inner of ["1", "1e-400"]) {
+      assert.doesNotThrow(() => checkDepth(nested(inner), 3), inner);
+      assert.throws(() => checkDepth(nested(inner), 2), inner);
     }
   });
 

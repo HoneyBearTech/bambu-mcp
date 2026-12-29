@@ -57,6 +57,14 @@ export function captureRawErrors(
   return { fields, names: names.slice(0, MAX_NAMES), namesLost, address };
 }
 
+/** For after a message that had to be refused: it may have named a job that we don't know of. */
+export function noteUnreadNames(
+  before: RawErrors | undefined,
+  address: string | undefined,
+): RawErrors {
+  return { ...captureRawErrors(before, {}, address), namesLost: true };
+}
+
 export interface PrivateValues {
   accessCode: string;
   serial: string;

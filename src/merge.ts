@@ -1,5 +1,5 @@
 import { type Ids, isObjectShape, type ObjectShape, PRINT_FIELDS, type Shape } from "./fields.js";
-import { isObject, type JsonObject } from "./json.js";
+import { checkDepth, isObject, type JsonObject, MAX_DEPTH } from "./json.js";
 import { entryIn, fieldIn, Losses, type Place, shownId, topLevel, wholeListIn } from "./losses.js";
 import { noteCuts, stillLost } from "./sections.js";
 import { settleAms } from "./trays.js";
@@ -7,16 +7,9 @@ import { keep } from "./values.js";
 
 // Only what the tools read is kept: the fields and parts in fields.ts, as single
 // values. With these limits, that bounds the memory too, whatever a broken or
-// hostile device sends. Real reports are about 7 levels deep, with lists of a few
-// dozen entries and short texts.
-export const MAX_DEPTH = 32;
+// hostile device sends. Real reports have lists of a few dozen entries and short
+// texts.
 export const MAX_LIST_LENGTH = 256;
-
-function checkDepth(value: unknown, depth: number): void {
-  if (depth > MAX_DEPTH) throw new Error("the report is nested too deeply");
-  if (typeof value !== "object" || value === null) return;
-  for (const child of Object.values(value)) checkDepth(child, depth + 1);
-}
 
 /**
  * Merges a list of separate parts. Entries with an id that no tool shows aren't
@@ -118,7 +111,7 @@ function merge(
   losses: Losses,
   onDrop: (count: number) => void,
 ): JsonObject {
-  checkDepth(update, 0);
+  checkDepth(update, MAX_DEPTH);
   const result: JsonObject = { ...previous };
   for (const [name, fieldShape] of Object.entries(shape)) {
     if (!Object.hasOwn(update, name)) continue;

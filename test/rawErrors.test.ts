@@ -2,9 +2,8 @@ import "./setup.js";
 import assert from "node:assert/strict";
 import { after, describe, it } from "node:test";
 import { type ConnectionOptions, PrinterConnection } from "../src/connection.js";
-import { MAX_DEPTH } from "../src/merge.js";
 import { captureRawErrors, describeRawErrors, makeChecker } from "../src/rawErrors.js";
-import { parseJson } from "../src/json.js";
+import { MAX_DEPTH, parseJson } from "../src/json.js";
 import { summarize } from "../src/summary.js";
 import {
   ACCESS_CODE,

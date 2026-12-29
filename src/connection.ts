@@ -10,8 +10,15 @@ import { errorMessage, log } from "./log.js";
 import { isObject, type JsonObject, parseJson } from "./json.js";
 import { INFO_FIELDS } from "./fields.js";
 import { mergeReport, pick } from "./merge.js";
-import { captureRawErrors, type RawErrors } from "./rawErrors.js";
-import { hasStatus, isAmsPartial, isComplete, missingSections, type Section } from "./sections.js";
+import { captureRawErrors, noteUnreadNames, type RawErrors } from "./rawErrors.js";
+import {
+  hasStatus,
+  isAmsPartial,
+  isComplete,
+  missingSections,
+  noteUnreadErrors,
+  type Section,
+} from "./sections.js";
 
 /**
  * A problem worded for the person using the tool. Never holds the address, serial
@@ -52,8 +59,8 @@ const KEEPALIVE_SECONDS = 20;
 const FRESHNESS_MS = 30_000;
 /** Don't ask for the full status more often than this. */
 const REQUEST_INTERVAL_MS = 5_000;
-/** Real reports are far smaller. Anything larger is ignored. */
-const MAX_MESSAGE_BYTES = 1024 * 1024;
+/** The sample reports are 11 to 14 KB. Anything larger than this is ignored. */
+const MAX_MESSAGE_BYTES = 256 * 1024;
 /** Hang up when this much arrives without completing a message, instead of storing it. */
 const MAX_UNFINISHED_BYTES = 2 * MAX_MESSAGE_BYTES;
 /** Ask for the full status again when the last one is older than this, to catch anything updates left out. */
@@ -137,6 +144,8 @@ export class PrinterConnection {
   #print: JsonObject | undefined;
   #info: JsonObject | undefined;
   #rawErrors: RawErrors | undefined;
+  /** A message was refused since the last request for the full status. */
+  #missedMessage = false;
   #askedAt = 0;
   #updatedAt = new Date(0);
   readonly #waiters = new Set<() => void>();
@@ -199,8 +208,9 @@ export class PrinterConnection {
     };
   }
 
-  /** An AMS that is only partly reported is asked about again soon, but not waited for. */
+  /** What is only partly reported, or was missed, is asked about again soon, but not waited for. */
   #fullStatusMaxAge(): number {
+    if (this.#missedMessage) return this.#requestIntervalMs;
     const partial = this.#print !== undefined && isAmsPartial(this.#print);
     return partial ? this.#requestIntervalMs : FULL_STATUS_MAX_AGE_MS;
   }
@@ -378,6 +388,7 @@ export class PrinterConnection {
 
   #askForFullStatus(): void {
     this.#askedAt = Date.now();
+    this.#missedMessage = false;
     this.#publish({ pushing: { sequence_id: "0", command: "pushall" } });
   }
 
@@ -402,6 +413,7 @@ export class PrinterConnection {
   #receive(payload: Buffer): void {
     if (payload.length > MAX_MESSAGE_BYTES) {
       log(`Ignored a message from the printer that is too large (${payload.length} bytes).`);
+      this.#noteMissedMessage();
       return;
     }
     try {
@@ -410,9 +422,22 @@ export class PrinterConnection {
       // Not the error's text: a JSON error quotes the message it failed on.
       const reason = error instanceof SyntaxError ? "it isn't valid JSON" : "it can't be read";
       log(`Ignored a message from the printer: ${reason}.`);
+      this.#noteMissedMessage();
       return;
     }
     this.#wake();
+  }
+
+  /**
+   * The next update only says what changed since the message that was refused. So
+   * without this, an error that was in there would look like no error at all.
+   */
+  #noteMissedMessage(): void {
+    this.#missedMessage = true;
+    this.#print = noteUnreadErrors(this.#print ?? {});
+    if (this.#keepRawErrors) {
+      this.#rawErrors = noteUnreadNames(this.#rawErrors, this.#socket?.remoteAddress);
+    }
   }
 
   #apply(message: unknown): void {
@@ -445,6 +470,7 @@ export class PrinterConnection {
     this.#print = undefined;
     this.#info = undefined;
     this.#rawErrors = undefined;
+    this.#missedMessage = false;
     this.#askedAt = 0;
     this.#updatedAt = new Date(0);
     client?.end(true);

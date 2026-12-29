@@ -6,7 +6,8 @@ import { after, describe, it } from "node:test";
 import { BAMBU_CA_CERTIFICATES } from "../src/bambuCa.js";
 import { checkPrinterIdentity, PrinterConnection, PrinterError } from "../src/connection.js";
 import { registerSecret } from "../src/log.js";
-import { parseAms, parseErrors, parseStatus } from "../src/status.js";
+import { parseAms, parseErrors, parseStatus, readErrors } from "../src/status.js";
+import { summarize } from "../src/summary.js";
 import { createAuthority } from "./support/certificates.js";
 import {
   ACCESS_CODE,
@@ -451,11 +452,11 @@ describe("messages that can't be real", () => {
     assert.equal(printer.connectionsSeen, 1);
   };
 
-  it("ignores a report nested 100,000 levels deep", async () => {
+  it("ignores a report nested 40,000 levels deep", async () => {
     const printer = await printerWith();
     const connection = connect(printer);
     await connection.getSnapshot();
-    const levels = 100_000;
+    const levels = 40_000;
     await printer.sendReport(
       `{"print":{"mc_percent":1,"x":${"[".repeat(levels)}${"]".repeat(levels)}}}`,
     );
@@ -463,11 +464,11 @@ describe("messages that can't be real", () => {
     await stillWorks(printer, connection);
   });
 
-  it("ignores a message over 1 MB", async () => {
+  it("ignores a message over 256 KB", async () => {
     const printer = await printerWith();
     const connection = connect(printer);
     await connection.getSnapshot();
-    await printer.sendReport({ print: { gcode_state: "FAILED", x: "x".repeat(1024 * 1024) } });
+    await printer.sendReport({ print: { gcode_state: "FAILED", x: "x".repeat(256 * 1024) } });
     await stillWorks(printer, connection);
     assert.equal((await connection.getSnapshot()).print.gcode_state, "RUNNING");
   });
@@ -480,6 +481,73 @@ describe("messages that can't be real", () => {
     await until(() => !connection.connected, "it hung up");
     assert.deepEqual((await connection.getSnapshot()).missing, []);
     assert.equal(printer.connectionsSeen, 2);
+  });
+});
+
+describe("after a message that was refused", () => {
+  const alert = '{"attr":50331904,"code":65543}';
+  const nested = (levels: number, inner: string) =>
+    `${"[".repeat(levels)}${inner}${"]".repeat(levels)}`;
+
+  it("takes a number that would be rounded for a single value, not for another level", async () => {
+    const printer = await printerWith();
+    const connection = connect(printer);
+    await connection.getSnapshot();
+    await printer.sendReport(`{"print":{"hms":[${alert}],"x":${nested(31, "1e-400")}}}`);
+    await printer.sendReport({ print: { layer_num: 77 } });
+    await until(async () => (await connection.getSnapshot()).print.layer_num === 77, "it came");
+    const { print } = await connection.getSnapshot();
+    const { faults, truncated } = readErrors(print);
+    assert.deepEqual([faults.length, truncated], [1, false]);
+  });
+
+  it("doesn't say there are no errors until the printer has sent them again", async () => {
+    const refused = {
+      deep: `{"print":{"hms":[${alert}],"x":${nested(40, "1")}}}`,
+      "deep, with a number to check": `{"print":{"hms":[${alert}]},"x":${nested(100_000, "1e-400")}}`,
+      large: `{"print":{"hms":[${alert}],"x":"${"x".repeat(256 * 1024)}"}}`,
+      broken: `{"print":{"hms":[${alert}],"print_error":5`,
+    };
+    for (const [about, message] of Object.entries(refused)) {
+      const printer = await printerWith();
+      const connection = connect(printer, {}, { requestIntervalMs: 60_000 });
+      const before = await connection.getSnapshot();
+      assert.equal(readErrors(before.print).truncated, false);
+
+      await printer.sendReport(message);
+      await printer.sendReport({ print: { layer_num: 77 } });
+      await until(async () => (await connection.getSnapshot()).print.layer_num === 77, "it came");
+      const { print, stale } = await connection.getSnapshot();
+      assert.equal(stale, false);
+      assert.equal(readErrors(print).truncated, true, about);
+      assert.doesNotMatch(summarize({ ...before, print }), /Errors: +none/, about);
+
+      // Only one of the two error fields is not enough.
+      await printer.sendReport({ print: { hms: [], layer_num: 78 } });
+      await until(async () => (await connection.getSnapshot()).print.layer_num === 78, "it came");
+      assert.equal(readErrors((await connection.getSnapshot()).print).truncated, true, about);
+      await printer.sendReport({ print: { print_error: 0, layer_num: 79 } });
+      await until(async () => (await connection.getSnapshot()).print.layer_num === 79, "it came");
+      assert.equal(readErrors((await connection.getSnapshot()).print).truncated, false, about);
+    }
+  });
+
+  it("holds from the very first message, and asks for the full status again", async () => {
+    const printer = await printerWith({ status: null });
+    const connection = connect(printer, {}, { requestIntervalMs: 50 });
+    const first = connection.getSnapshot();
+    await until(() => printer.requests.some(({ body }) => body.pushing), "it asked");
+    await printer.sendReport(`{"print":{"print_error":117473286,"x":${nested(40, "1")}}}`);
+    const { print_error: _, ...rest } = fixture("h2d").pushall.print;
+    await printer.sendReport({ print: rest });
+    assert.equal(readErrors((await first).print).truncated, true);
+
+    const status = fixture("h2d").pushall;
+    status.print.print_error = 117473286;
+    printer.setStatus(status);
+    const known = async () => !readErrors((await connection.getSnapshot()).print).truncated;
+    await until(known, "the full status came");
+    assert.equal(readErrors((await connection.getSnapshot()).print).faults.length, 1);
   });
 });
 
