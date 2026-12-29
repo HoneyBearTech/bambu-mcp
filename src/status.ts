@@ -7,6 +7,7 @@ import {
   type RawTray,
 } from "./fields.js";
 import { isObject, type JsonObject } from "./json.js";
+import type { ShowText } from "./rawErrors.js";
 import { cutShort } from "./sections.js";
 import { STAGES } from "./stages.js";
 import { hasSpool, hexBit, unitExists } from "./trays.js";
@@ -121,8 +122,7 @@ function parseNozzles(print: RawPrint): Nozzle[] {
   ];
 }
 
-/** The printer's states in our own words. */
-export const STATES: Readonly<Record<string, string>> = {
+const STATES: Record<string, string> = {
   IDLE: "idle",
   PREPARE: "preparing",
   SLICING: "slicing",
@@ -134,15 +134,15 @@ export const STATES: Readonly<Record<string, string>> = {
 
 const SPEEDS: Record<number, string> = { 1: "silent", 2: "standard", 3: "sport", 4: "ludicrous" };
 
-function parseToolHead(print: RawPrint): string | null {
+function parseToolHead(print: RawPrint, show: ShowText): string | null {
   const tool = print.device?.ext_tool;
   if (!isObject(tool)) return null;
   const type = word(tool.type);
   const mounted = wholeNumber(tool.mount);
   if (mounted === 0 || (mounted === null && tool.type === "")) return "standard print head";
-  if (type?.startsWith("LB")) return `laser (${type})`;
-  if (type?.startsWith("CP")) return `cutter (${type})`;
-  return type ? `unknown tool (${type})` : null;
+  if (type?.startsWith("LB")) return `laser (${show(type)})`;
+  if (type?.startsWith("CP")) return `cutter (${show(type)})`;
+  return type ? `unknown tool (${show(type)})` : null;
 }
 
 /** What the printer is doing within the job, such as leveling the bed or changing filament. */
@@ -176,13 +176,17 @@ export interface PrinterStatus {
   toolHead: string | null;
 }
 
-export function parseStatus(report: JsonObject): PrinterStatus {
+/**
+ * `show` gets every text from the printer before it becomes part of an answer,
+ * except the job name.
+ */
+export function parseStatus(report: JsonObject, show: ShowText = (text) => text): PrinterStatus {
   const print: RawPrint = report;
   const state = word(print.gcode_state);
   const speed = wholeNumber(print.spd_lvl);
   const doorOpen = hexBit(print.stat, 23);
   return {
-    state: state && (STATES[state.toUpperCase()] ?? state.toLowerCase()),
+    state: state && (STATES[state.toUpperCase()] ?? show(state.toLowerCase())),
     stage: parseStage(print),
     jobName: text(print.subtask_name) ?? text(print.gcode_file),
     progressPercent: wholeNumber(print.mc_percent),
@@ -198,7 +202,7 @@ export function parseStatus(report: JsonObject): PrinterStatus {
       unpackTemperature(print.device?.ctc?.info?.temp) ??
       plainTemperature(print.chamber_temper, undefined),
     door: doorOpen === null ? null : doorOpen ? "open" : "closed",
-    toolHead: parseToolHead(print),
+    toolHead: parseToolHead(print, show),
   };
 }
 

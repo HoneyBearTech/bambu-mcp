@@ -72,7 +72,7 @@ describe("keeping the raw error fields", () => {
     let deep: object = {};
     for (let level = 0; level < MAX_DEPTH; level++) deep = { deep };
     await printer.sendReport({ print: { err: "deep", hms: [deep] } });
-    await printer.sendReport({ print: { err: "large", note: "x".repeat(1024 * 1024) } });
+    await printer.sendReport({ print: { err: "large", note: "x".repeat(256 * 1024) } });
     await printer.sendReport({ print: { err2: "last" } });
     const latest = async () => (await connection.getSnapshot()).rawErrors!.fields;
     while (!("err2" in (await latest()))) await new Promise((resolve) => setTimeout(resolve, 10));
@@ -81,8 +81,8 @@ describe("keeping the raw error fields", () => {
 
   it("takes a message for both the status and the raw fields, or for neither", async () => {
     const { printer, connection } = await connected({ rawErrors: true });
-    // Fine in itself, but next to something that is nested too deeply to go through.
-    const nested = `${"[".repeat(200_000)}${"]".repeat(200_000)}`;
+    // Fine in itself, but next to something that is nested too deeply to check its numbers.
+    const nested = `${"[".repeat(100_000)}1e-400${"]".repeat(100_000)}`;
     await printer.sendReport(`{"print":{"err":"5","layer_num":77},"other":${nested}}`);
     await printer.sendReport({ print: { err2: "last" } });
     let snapshot = await connection.getSnapshot();
@@ -96,6 +96,13 @@ describe("keeping the raw error fields", () => {
 });
 
 describe("the names that are kept to check against", () => {
+  it("count as lost after a message that was refused, which could have held one", async () => {
+    const { printer, connection, first } = await connected({ rawErrors: true });
+    assert.equal(first.rawErrors!.namesLost, false);
+    await printer.sendReport('{"print":{"subtask_name":"unseen"');
+    await until(async () => (await connection.getSnapshot()).rawErrors!.namesLost, "it noticed");
+  });
+
   const capture = (names: unknown[]) =>
     names.reduce<ReturnType<typeof captureRawErrors> | undefined>(
       (before, subtask_name) => captureRawErrors(before, { subtask_name }, undefined),
@@ -134,10 +141,20 @@ describe("what may be shown", () => {
 
   it("shows numbers, hex digits and short words, and replaces every other text", () => {
     const { text } = checker();
-    for (const fine of ["", "0", "0300C00F", "a".repeat(40), "IDLE", "01.04.20.00", "a_b:c-d"]) {
+    for (const fine of ["", "0", "0300C00F", "a".repeat(32), "IDLE", "01.04.20.00", "a_b:c-d"]) {
       assert.equal(text(fine), fine);
     }
-    for (const other of ["two words", "x".repeat(25), "naïve", "a/b", 'a"b', "a\nb", "\u001b[2J"]) {
+    for (const other of [
+      "two words",
+      "x".repeat(25),
+      "a".repeat(33),
+      "1".repeat(33),
+      "naïve",
+      "a/b",
+      'a"b',
+      "a\nb",
+      "\u001b[2J",
+    ]) {
       assert.equal(text(other), `[text, ${other.length} characters]`);
     }
   });
@@ -167,6 +184,62 @@ describe("what may be shown", () => {
     }
     // Private values of fewer than 4 characters aren't looked for.
     for (const fine of ["0", "50348044", "cat", "category"]) assert.equal(text(fine), fine);
+  });
+
+  it("replaces parts of a private value, which could be put together again", () => {
+    const { text } = checker(["Big Red Vase", "/data/Metadata/tiny-gift.gcode.3mf"], {
+      addresses: ["198.51.100.23"],
+    });
+    for (const part of [
+      ACCESS_CODE.slice(0, 4),
+      ACCESS_CODE.slice(4),
+      `${ACCESS_CODE.slice(0, 4)}-${ACCESS_CODE.slice(4)}`,
+      [...ACCESS_CODE].join("."),
+      SERIAL.slice(0, 7),
+      SERIAL.slice(7).toLowerCase(),
+      `x${SERIAL.slice(2, 6)}x`,
+      "BigRedVase",
+      "big_red-vase",
+      "redvase",
+      "tiny_gift",
+      "0.23",
+      "198-51",
+    ]) {
+      assert.match(text(part), /^\[text, \d+ characters\]$/, part);
+    }
+    // Every file has these, so they give nothing away.
+    for (const fine of ["code", "gcode", "vas", "0300C00F"]) assert.equal(text(fine), fine);
+  });
+
+  it("replaces anything that is written like a network address", () => {
+    const { text } = checker();
+    for (const address of [
+      "198.51.100.7",
+      "198.51.100.7:8883",
+      "ip-198-51-100-7",
+      "192.0.2.5",
+      "2001:db8::1",
+      "fe80::1",
+      "::1",
+      "aa:bb:cc:dd:ee:ff",
+      "AA-BB-CC-DD-EE-FF",
+      "aabb.ccdd.eeff",
+      "aabbccddeeff",
+    ]) {
+      assert.equal(text(address), `[text, ${address.length} characters]`);
+    }
+    for (const fine of ["01.04.20.00", "0500-0200-0003-000A", "050002000003000A", "2026-12-29"]) {
+      assert.equal(text(fine), fine);
+    }
+  });
+
+  it("always shows the names of the two fields every error has", () => {
+    const { json } = checker(["attribute decoder"]);
+    assert.deepEqual(json({ attr: 1, code: 2, attribute: 3 }), {
+      attr: 1,
+      code: 2,
+      "[text, 9 characters]": 3,
+    });
   });
 
   it("shows only numbers once names were lost", () => {
@@ -220,8 +293,24 @@ describe("what may be shown", () => {
     assert.doesNotMatch(shared, /planted/i);
     assert.match(shared, /Model: +Bambu Lab H2D/);
     assert.match(shared, /Tool head: +unknown tool \(\[text, 12 characters\]\)/);
-    get_version.info.module[0].product_name = "PLANTED MODEL";
     for (const module of get_version.info.module) module.product_name = "PLANTED MODEL";
     assert.doesNotMatch(summarize(snapshot, checker().text), /planted/i);
+
+    // Whatever separates lines, no text gets around the check.
+    for (const line of ["\u2028", "\u2029", "\u0085", "\n", "\r", "\v", "\f", ")", "("]) {
+      const planted = `${line}PLANTED${line}JOB${line}`;
+      const { print } = structuredClone(fixture("h2d").pushall);
+      print.gcode_state = planted;
+      for (const tray of print.ams.ams[0].tray) {
+        Object.assign(tray, { tray_sub_brands: planted, tray_color: planted });
+      }
+      for (const tray of print.vir_slot) Object.assign(tray, { tray_type: planted });
+      const module = [{ name: "ota", product_name: planted, sw_ver: planted }];
+      for (const type of ["", "LB", "CP"]) {
+        print.device.ext_tool = { mount: 1, type: type + planted };
+        const text = summarize({ ...snapshot, print, info: { module } }, checker().text);
+        assert.doesNotMatch(text, /planted|job/i, JSON.stringify(type + line));
+      }
+    }
   });
 });

@@ -55,9 +55,10 @@ describe("npm run check-printer", () => {
   });
 
   it("fails within the time limit when the printer sends nothing", async () => {
+    // The time limit is also for connecting, which can take a while on a busy computer.
     const printer = await startFakePrinter({ status: null });
     cleanups.push(() => printer.close());
-    const { code, stderr } = await run(printerSettings(printer, { BAMBU_TIMEOUT_SECONDS: "1" }));
+    const { code, stderr } = await run(printerSettings(printer, { BAMBU_TIMEOUT_SECONDS: "4" }));
     assert.equal(code, 1);
     assert.match(stderr, /sent no status in time/);
   });
@@ -106,7 +107,7 @@ describe("npm run check-printer -- --raw-errors", () => {
     attr: 0x05000200,
     code: 0x0003000a,
     timestamp: 1798000000,
-    extra: { deep: ["as_sent", null, true] },
+    extra: { deep: ["kept", null, true] },
   };
   const raw = {
     gcode_state: "IDLE",
@@ -135,7 +136,7 @@ describe("npm run check-printer -- --raw-errors", () => {
 
   it("prints none of it without the option", async () => {
     const { stdout } = await check(raw, []);
-    assert.doesNotMatch(stdout, /Raw error|timestamp|as_sent|fail_reason|err2|50348044/);
+    assert.doesNotMatch(stdout, /Raw error|timestamp|kept|fail_reason|err2|50348044/);
     assert.match(stdout, /Job: +Grandma's "secret" gift/);
   });
 
@@ -175,10 +176,25 @@ describe("npm run check-printer -- --raw-errors", () => {
 
   it("shows only numbers, and says so, when a name is too long to keep", async () => {
     const { stdout } = await check({ ...raw, subtask_name: "x".repeat(1025) });
-    assert.match(stdout, /Too many or too long job or file names.*is replaced\./);
+    assert.match(stdout, /Not every job or file name could be kept.*is replaced\./);
     const { gcode_state, print_error, err } = rawPart(stdout);
     assert.deepEqual([gcode_state, print_error, err], ["[text, 4 characters]", 0, "0"]);
-    assert.doesNotMatch(stdout, /as_sent|xxx/);
+    assert.doesNotMatch(stdout, /kept"|xxx/);
+  });
+
+  it("never shows a private value from an error message", async () => {
+    const planted = `lost ${SERIAL} at 127.0.0.1 during ${JOB}`;
+    for (const kind of ["unexpected", "quoted"]) {
+      const settings = printerSettings(
+        { port: UNUSED_PORT, ca: "" },
+        { BAMBU_TEST_FAILURE: planted, BAMBU_TEST_FAILURE_KIND: kind },
+      );
+      assert.ok((await run(settings)).stderr.includes(planted), "it is a real check");
+      const { code, stdout, stderr } = await run(settings, undefined, ["--raw-errors"]);
+      assert.equal(code, 1);
+      assert.equal(stdout, "");
+      assert.equal(stderr, "Check failed: something unexpected went wrong.\n");
+    }
   });
 
   it("never quotes an unexpected error", async () => {

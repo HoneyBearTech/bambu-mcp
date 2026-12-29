@@ -7,7 +7,6 @@ import {
   parseStatus,
   readErrors,
   type Spool,
-  STATES,
   type Temperature,
 } from "./status.js";
 
@@ -49,23 +48,19 @@ function noErrorsShown(listReported: boolean, truncated: boolean): string {
 export function summarize({ print, info, missing }: PrinterSnapshot, share?: ShowText): string {
   const show: ShowText = share ?? ((text) => text);
   const about = parseInfo(print, info);
-  const status = parseStatus(print);
+  const status = parseStatus(print, show);
   const ams = parseAms(print);
   const { faults, notShown, listReported, truncated } = readErrors(print);
   const developerMode = about.developerMode === null ? UNKNOWN : about.developerMode ? "on" : "off";
 
   // Words of our own aren't checked: they are the same for every printer.
   const model = about.model && (about.model === H2D ? H2D : show(about.model));
-  const isKnownState = status.state !== null && Object.values(STATES).includes(status.state);
-  const state = status.state && (isKnownState ? status.state : show(status.state));
-  // What is between the brackets is the printer's.
-  const toolHead = status.toolHead?.replace(/\((.*)\)$/, (_, type) => `(${show(type)})`);
 
   const lines = [
     `Model:          ${model ?? UNKNOWN}`,
     `Firmware:       ${about.firmware === null ? UNKNOWN : show(about.firmware)}`,
     `Developer Mode: ${developerMode}`,
-    `State:          ${state ?? UNKNOWN}`,
+    `State:          ${status.state ?? UNKNOWN}`,
     `Stage:          ${status.stage ?? UNKNOWN}`,
     ...(share ? [] : [`Job:            ${status.jobName ?? "none"}`]),
     `Progress:       ${status.progressPercent ?? "?"}%, layer ${status.layer ?? "?"} of ${status.totalLayers ?? "?"}, ${status.minutesLeft ?? "?"} min left`,
@@ -75,7 +70,7 @@ export function summarize({ print, info, missing }: PrinterSnapshot, share?: Sho
     `Bed:            ${temperature(status.bed)}`,
     `Chamber:        ${temperature(status.chamber)}`,
     `Door:           ${status.door ?? UNKNOWN}`,
-    `Tool head:      ${toolHead ?? UNKNOWN}`,
+    `Tool head:      ${status.toolHead ?? UNKNOWN}`,
     ...(ams.reported ? [] : ["AMS:            not reported"]),
     ...ams.units.flatMap((unit) => [
       `${unit.name} (${unit.model}), feeds nozzle: ${unit.feedsNozzle ?? UNKNOWN}`,

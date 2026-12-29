@@ -25,7 +25,10 @@ export interface RawErrors {
   readonly fields: JsonObject;
   /** The job and file names seen while connected, the most recent first. */
   readonly names: readonly string[];
-  /** True once there was a name that isn't in `names`: too many, too long, or not a text. */
+  /**
+   * True once there may have been a name that isn't in `names`: too many, too long,
+   * not a text, or in a message that was refused.
+   */
   readonly namesLost: boolean;
   /** The printer's network address. */
   readonly address: string | undefined;
@@ -75,9 +78,21 @@ export interface PrivateValues {
   namesLost: boolean;
 }
 
-const HEX_DIGITS = /^[0-9A-Fa-f]*$/;
+const HEX_DIGITS = /^[0-9A-Fa-f]{0,32}$/;
 const SHORT_WORD = /^[A-Za-z0-9_.:-]{1,24}$/;
 const NUMERIC = /^-?\d*(\.\d+)?$/;
+/** Anything written like a network address, whether we know it or not. */
+const ADDRESSES = [
+  /\d{1,3}([._:-]\d{1,3}){3}/, // IPv4
+  /:.*:/, // IPv6, and MAC with colons
+  /[0-9a-f]{2}([._-][0-9a-f]{2}){5}/i, // MAC
+  /[0-9a-f]{4}(\.[0-9a-f]{4}){2}/i, // MAC in groups of four
+  /^[0-9a-f]{12}$/i, // MAC without separators
+];
+/** Firmware versions, such as 01.04.20.00. No address is written with such zeros. */
+const VERSION = /^0\d(\.\d\d){3}$/;
+/** The fields of every error entry. Their names say nothing about anyone. */
+const KNOWN_FIELDS: ReadonlySet<string> = new Set(["attr", "code"]);
 /** Shorter private values, such as a job named "0", would hide too much else. */
 const MIN_PRIVATE_LENGTH = 4;
 const FILE_EXTENSIONS = /(\.(gcode|3mf|stl|step|stp|obj))+$/;
@@ -89,6 +104,15 @@ function formsOf(name: string): string[] {
   const whole = normalize(name);
   const file = whole.split(/[\\/]/).at(-1) ?? whole;
   return [whole, file, file.replace(FILE_EXTENSIONS, "")];
+}
+
+/** Every run of 4 letters and digits, without what separates them or a file extension. */
+function runsOf(text: string): string[] {
+  const letters = normalize(text)
+    .replace(FILE_EXTENSIONS, "")
+    .replace(/[^\p{L}\p{N}]+/gu, "");
+  const count = Math.max(0, letters.length - MIN_PRIVATE_LENGTH + 1);
+  return Array.from({ length: count }, (_, at) => letters.slice(at, at + MIN_PRIVATE_LENGTH));
 }
 
 /** Gives the text itself if it can be shown, and otherwise a placeholder. */
@@ -103,17 +127,26 @@ export interface Checker {
 export function makeChecker(values: PrivateValues): Checker {
   const longEnough = (form: string) => form.length >= MIN_PRIVATE_LENGTH;
   const settings = [values.accessCode, values.serial].map(normalize).filter(longEnough);
+  const addresses = values.addresses.filter((address) => address !== undefined);
   const hidden = [
     ...settings,
-    ...values.addresses.flatMap((address) => (address ? [normalize(address)] : [])),
+    ...addresses.map(normalize),
     ...values.names.flatMap(formsOf),
   ].filter(longEnough);
+  const withoutExtension = hidden.map((form) => form.replace(FILE_EXTENSIONS, ""));
+  // Also in part: a value that is split over several texts could be put together again.
+  const hiddenRuns = new Set(
+    [values.accessCode, values.serial, ...addresses, ...values.names].flatMap(runsOf),
+  );
 
   const canShow = (text: string) => {
     if (!(HEX_DIGITS.test(text) || SHORT_WORD.test(text))) return false;
     if (values.namesLost && !NUMERIC.test(text)) return false;
+    if (ADDRESSES.some((shape) => shape.test(text)) && !VERSION.test(text)) return false;
     const normal = normalize(text);
-    return !hidden.some((form) => normal.includes(form));
+    if (hidden.some((form) => normal.includes(form))) return false;
+    if (longEnough(normal) && withoutExtension.some((form) => form.includes(normal))) return false;
+    return !runsOf(text).some((run) => hiddenRuns.has(run));
   };
   const text: ShowText = (value) => (canShow(value) ? value : `[text, ${value.length} characters]`);
 
@@ -127,6 +160,7 @@ export function makeChecker(values: PrivateValues): Checker {
     const replaced = new Map<string, number>();
     // Two field names of the same length must not become one.
     const field = (name: string) => {
+      if (KNOWN_FIELDS.has(name)) return name;
       const shown = text(name);
       if (shown === name) return name;
       const count = (replaced.get(shown) ?? 0) + 1;
@@ -152,12 +186,12 @@ export function describeRawErrors({ fields, namesLost }: RawErrors, check: Check
   const notSent = RAW_FIELDS.filter((name) => !Object.hasOwn(fields, name));
   const shown = Object.fromEntries(sent.map((name) => [name, check.json(fields[name])]));
   return [
-    "Raw error fields, as the printer sent them (some texts are replaced):",
+    "Raw error fields from the printer (some texts are replaced):",
     JSON.stringify(shown, null, 2),
     ...(notSent.length > 0 ? [`Not sent: ${notSent.join(", ")}.`] : []),
     ...(namesLost
       ? [
-          "Too many or too long job or file names to check against, so every text that isn't a number is replaced.",
+          "Not every job or file name could be kept to check against, so every text that isn't a number is replaced.",
         ]
       : []),
   ].join("\n");
