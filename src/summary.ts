@@ -31,7 +31,7 @@ export function summarize({ print, info, missing }: PrinterSnapshot): string {
   const about = parseInfo(print, info);
   const status = parseStatus(print);
   const ams = parseAms(print);
-  const { faults, listReported, truncated } = readErrors(print);
+  const { faults, notShown, listReported, truncated } = readErrors(print);
   const developerMode = about.developerMode === null ? UNKNOWN : about.developerMode ? "on" : "off";
 
   const lines = [
@@ -71,6 +71,12 @@ export function summarize({ print, info, missing }: PrinterSnapshot): string {
   if (faults.length > MAX_ERRORS) {
     const left = faults.length - MAX_ERRORS;
     lines.push(`  and ${truncated ? "at least " : ""}${left} more`);
+  }
+  if (notShown.length > 0) {
+    const codes = notShown.slice(0, MAX_ERRORS).map(({ code, kind }) => `${code} (${kind})`);
+    const left = notShown.length - codes.length;
+    if (left > 0) codes.push(`and ${truncated ? "at least " : ""}${left} more`);
+    lines.push(`Not shown on the printer: ${codes.join(", ")}`);
   }
   const sections = new Set(cutShort(print).sections);
   if (truncated) sections.add("error list");

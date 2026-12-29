@@ -10,6 +10,7 @@ import { isObject, type JsonObject } from "./json.js";
 import { cutShort } from "./sections.js";
 import { STAGES } from "./stages.js";
 import { hasSpool, hexBit, unitExists } from "./trays.js";
+import { UNPUBLISHED_HEALTH_ALERTS, UNPUBLISHED_PRINT_ERRORS } from "./unpublishedCodes.js";
 import { cleanText, hexBits, idNumber, MAX_SHOWN_TEXT, num, wholeNumber, word } from "./values.js";
 
 // Turns the printer's raw report into plain fields. Every raw field is treated
@@ -377,6 +378,7 @@ export function healthAlertUrl(code: string): string {
   return url.href;
 }
 
+/** Every error the printer sent, also those it doesn't show itself: see readErrors. */
 export function parseErrors(report: JsonObject): PrinterFault[] {
   const print: RawPrint = report;
   const errors: PrinterFault[] = [];
@@ -404,8 +406,16 @@ export function parseErrors(report: JsonObject): PrinterFault[] {
   return errors;
 }
 
+/** A code without a published message. The printer keeps some of these in its report but not on its screen. */
+function isNotShown({ code, kind }: PrinterFault): boolean {
+  return (kind === "print error" ? UNPUBLISHED_PRINT_ERRORS : UNPUBLISHED_HEALTH_ALERTS).has(code);
+}
+
 export interface ErrorReport {
+  /** The active errors. Whether there are any is judged by these alone. */
   faults: PrinterFault[];
+  /** Errors the printer sent but doesn't show, because their code has no published message. */
+  notShown: PrinterFault[];
   /** False until the printer has sent its error list: no faults then means nothing. */
   listReported: boolean;
   /** True when something was left out or can't be read, so there may be more faults than these. */
@@ -430,8 +440,10 @@ function hasUnreadableError({ print_error, hms }: RawPrint): boolean {
 
 export function readErrors(print: JsonObject): ErrorReport {
   const { sections, errorsSent } = cutShort(print);
+  const errors = parseErrors(print);
   return {
-    faults: parseErrors(print),
+    faults: errors.filter((error) => !isNotShown(error)),
+    notShown: errors.filter(isNotShown),
     listReported: Array.isArray(print.hms),
     truncated: sections.has("error list") || hasUnreadableError(print),
     entriesSent: errorsSent,

@@ -267,6 +267,76 @@ describe("the server, started as a chat app does", () => {
     assert.equal(read(await third.callTool("get_printer_errors")).errors, null);
   });
 
+  it("lists codes the printer doesn't show apart from the active errors", async () => {
+    const hidden = { attr: 0x05000200, code: 0x0003000a };
+    const real = { attr: 50331904, code: 65543 };
+    const shown = { code: "0500-0200-0003-000A", kind: "health alert" };
+    const status = (print: object) => {
+      const { pushall } = fixture("h2d");
+      return { print: { ...pushall.print, ...print } };
+    };
+    const ask = async (print: object) => {
+      const server = startServer(SERVER, printerSettings(await printerWith(status(print))));
+      await server.initialize();
+      return {
+        now: read(await server.callTool("get_printer_status")),
+        list: read(await server.callTool("get_printer_errors")),
+        tools: (await server.request("tools/list")).tools,
+      };
+    };
+
+    const only = await ask({ hms: [hidden] });
+    assert.equal(only.now.activeErrors, 0);
+    assert.equal(only.now.activeErrorsNote, undefined);
+    assert.equal(only.now.errorsNotShownOnPrinter, 1);
+    assert.deepEqual(only.list.errors, []);
+    assert.equal(only.list.message, undefined);
+    assert.deepEqual(only.list.notShownOnPrinter, [shown]);
+    assert.equal(
+      only.list.notShownOnPrinterNote,
+      "Bambu publishes no message for these codes, and the printer doesn't show them.",
+    );
+    assert.equal(only.list.notShownOnPrinterLeftOut, undefined);
+    const about = (name: string) => only.tools.find((tool: any) => tool.name === name).description;
+    assert.match(about("get_printer_status"), /`errorsNotShownOnPrinter`.*not active errors/);
+    assert.match(about("get_printer_errors"), /`notShownOnPrinter`.*not active errors/);
+
+    const mixed = await ask({ hms: [hidden, real], print_error: 0x05008030 });
+    assert.equal(mixed.now.activeErrors, 1);
+    assert.equal(mixed.now.errorsNotShownOnPrinter, 2);
+    assert.deepEqual(
+      mixed.list.errors.map((error: any) => error.code),
+      ["0300-0100-0001-0007"],
+    );
+    assert.deepEqual(mixed.list.notShownOnPrinter, [
+      { code: "0500-8030", kind: "print error" },
+      shown,
+    ]);
+
+    const none = await ask({ hms: [real] });
+    assert.ok(!("errorsNotShownOnPrinter" in none.now));
+    assert.ok(!Object.keys(none.list).some((key) => key.startsWith("notShown")));
+
+    const many = await ask({ hms: Array.from({ length: 25 }, () => hidden) });
+    assert.equal(many.now.activeErrors, 0);
+    assert.equal(many.now.errorsNotShownOnPrinter, 25);
+    assert.equal(many.list.notShownOnPrinter.length, 20);
+    assert.match(many.list.notShownOnPrinterLeftOut, /^5 more/);
+
+    // An error list that wasn't read completely stays unknown.
+    for (const hms of [[hidden, { attr: 1 }], Array.from({ length: 300 }, () => hidden)]) {
+      const unsure = await ask({ hms });
+      assert.equal(unsure.now.activeErrors, null);
+      assert.match(unsure.now.activeErrorsNote, /isn't known whether there are errors/);
+      assert.ok(unsure.now.errorsNotShownOnPrinter > 0);
+      assert.equal(unsure.list.errors, null);
+      assert.match(unsure.list.message, /isn't known whether there are errors/);
+      assert.deepEqual(unsure.list.notShownOnPrinter[0], shown);
+      if (hms.length > 256)
+        assert.match(unsure.list.notShownOnPrinterLeftOut, /^At least 236 more/);
+    }
+  });
+
   it("never shows the access code when the printer refuses it", async () => {
     const printer = await printerWith();
     const wrong = "55554444";
