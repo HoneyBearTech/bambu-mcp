@@ -31,6 +31,14 @@
   exception: an AMS unit, slot, external spool or nozzle whose id can't be read, or isn't one an H2D can have, is
   ignored without a note in the answers or a count in the log (unless it comes after the first 256 entries of its
   list).
+- **The raw error diagnostic is off unless you ask for it.** Only `npm run check-printer -- --raw-errors` keeps
+  the printer's error and print-state fields as they were sent: `hms` with every field of its entries,
+  `print_error`, `mc_print_error_code`, `err`, `err2`, `fail_reason` and `gcode_state`. It holds the latest value
+  of each until it exits, along with the job names, file names and printer address it saw, which it uses only to
+  remove them. The limits on a message's size and depth still apply; the limits on lists and texts don't apply to
+  these fields. It prints the fields after the summary, without the job name, and replaces the access code, serial
+  number, printer address, job name and file name with `[hidden]` in the summary, the raw fields and its own error
+  message. It sends the printer nothing new, and the server that the chat app starts never does any of this.
 - **Empty messages don't pass for news.** A report only counts as recent when it holds at least one actual value
   about the printer's status.
 - **Connection slots.** The server connects on first use, disconnects properly when the chat app closes, and
@@ -45,6 +53,9 @@
   to its answers.
 - **Text from the printer.** Job and filament names are written by whoever made the file. Control characters
   are removed and long names are cut, but the words themselves reach the chat app.
+- **Unexpected details in the raw error diagnostic.** `--raw-errors` removes only the values named above. A
+  future firmware could put something else that is personal in an error field, so look the output over before you
+  post it.
 - **Other people on your network.** Anyone with the access code can connect to the printer without this server.
 - **The printer itself**, its firmware, and Bambu's cloud.
 

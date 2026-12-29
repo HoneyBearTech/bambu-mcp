@@ -11,8 +11,9 @@ network: nothing is sent to Bambu's cloud, and no printer setting needs to chang
 
 It is **read-only**. It can't start, stop or change anything on the printer.
 
-> **Early version.** It has been tested against a simulated printer and sample H2D data, not yet a real H2D.
-> Run the [connection check](#3-check-the-connection) first to see that it works with yours.
+> **Early version.** It has been tested against a simulated printer and sample H2D data, and tried on one real
+> H2D (firmware 01.04.20.00). Run the [connection check](#3-check-the-connection) first to see that it works
+> with yours.
 
 **Contents:** [What you can ask](#what-you-can-ask) · [Setting it up](#setting-it-up) ·
 [How current the answers are](#how-current-the-answers-are) · [Keep the access code private](#keep-the-access-code-private) ·
@@ -36,9 +37,9 @@ The server has four tools:
 
 | Tool | What it tells you |
 | --- | --- |
-| `get_printer_status` | The job, its stage (such as bed leveling), progress, layer, time left and speed; both nozzles, bed and chamber temperatures; the door; the mounted tool head (print head, laser or cutter) |
+| `get_printer_status` | The job, its stage (such as bed leveling), progress, layer, time left and speed; both nozzles, bed and chamber temperatures; the door; the mounted tool head (print head, laser or cutter); how many errors are active |
 | `get_ams_status` | Every AMS unit and external spool: filament type, color, amount left, humidity, and which nozzle it feeds |
-| `get_printer_errors` | Active error codes, each with a link to look it up on Bambu Lab's support site |
+| `get_printer_errors` | Active error codes, each with a link to look it up on Bambu Lab's support site, and separately the codes the printer [doesn't show](#which-errors-count) |
 | `get_printer_info` | Model, firmware, whether the connection works and when the printer last reported, and whether Developer Mode is on |
 
 For example: "How long until my print is done?", "Which AMS slots are nearly empty?" or "Are there any
@@ -48,6 +49,18 @@ Colors are given as `#RRGGBBAA`. Clear (transparent) filament shows as `#0000000
 
 If the server can't read a value cleanly, it leaves it out (`null`) rather than guessing, and it never says
 there are no errors unless it has actually read the printer's error list.
+
+### Which errors count
+
+The printer's report can hold codes that Bambu Lab publishes no message for, and that the printer doesn't show on
+its screen. These don't count as active errors, but they are never silently left out:
+
+- `get_printer_errors` lists only active errors under `errors`, and the other codes under `notShownOnPrinter`.
+- `get_printer_status` counts only active errors in `activeErrors`, and the others in `errorsNotShownOnPrinter`.
+- `npm run check-printer` prints them on a separate line, "Not shown on the printer".
+
+The [list of these codes](src/unpublishedCodes.ts) is part of this repository: nothing is looked up online. A code
+that isn't on it counts as an active error, so a new one that the printer doesn't show can still turn up there.
 
 ## Setting it up
 
@@ -91,6 +104,17 @@ npm run check-printer
 It connects once, prints a short summary and exits. If it can't connect, it says why and exits with a
 failure code. It never prints the access code.
 
+If the errors it lists don't match the printer's screen, this shows what the printer really sent:
+
+```sh
+npm run check-printer -- --raw-errors
+```
+
+It adds the printer's raw error and print-state fields to the summary, and leaves out the job name. The access
+code, serial number, printer address, job name and file name are replaced with `[hidden]`; a very short job name can
+hide parts of other values too. **Look the output over before you post it anywhere**: a future firmware could put
+other personal details in these fields.
+
 ### 4. Add it to your chat app
 
 Add this to your chat app's MCP server settings, with the full path to the folder from step 1:
@@ -131,7 +155,8 @@ that there are no errors. The same goes for the rare case that the printer sends
 a value that can't be read: the answer then says that there may be more errors, filament units or nozzles than
 it shows.
 
-`get_printer_errors` lists at most 20 errors and says how many it left out.
+`get_printer_errors` lists at most 20 errors, and at most 20 codes the printer doesn't show, and says how many it
+left out.
 
 ## Keep the access code private
 

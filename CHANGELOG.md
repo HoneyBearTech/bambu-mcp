@@ -25,3 +25,9 @@ All notable changes to bambu-mcp are documented here. The format follows
   the configured serial number. `BAMBU_INSECURE_SKIP_TLS_VERIFY` can switch this off, with a warning in every
   answer.
 - `npm run check-printer`, which connects once and prints a short summary.
+- Codes that Bambu Lab publishes no message for, and that the printer doesn't show, no longer count as active
+  errors. `get_printer_errors` lists them under `notShownOnPrinter`, `get_printer_status` counts them in
+  `errorsNotShownOnPrinter`, and `npm run check-printer` prints them on a line of their own. The list of codes is
+  bundled.
+- `npm run check-printer -- --raw-errors`, which also prints the printer's raw error and print-state fields, without
+  the access code, serial number, printer address, job name or file name.

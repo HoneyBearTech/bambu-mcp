@@ -18,8 +18,13 @@ Developer Mode, which requires LAN Only Mode and so turns off the Bambu Handy ap
 - Read a numeric error code exactly as it was written in the message, so that a code sent as an unquoted number
   in an odd form (such as `1e-400`) can't be rounded to 0 and read as "no error" (see `docs/decisions-log.md`,
   2026-12-29).
-- Confirm the first version against a real H2D with `npm run check-printer`: certificate chain, door and
-  nozzle-feed bits, cutter tool code, the Developer Mode bit and the printer menu names.
+- Confirm the rest of the first version against a real H2D. One run of `npm run check-printer` on an H2D with
+  firmware 01.04.20.00 matched the printer for: connecting with the certificate check, the model and firmware, the
+  temperatures at idle, the door when closed, the standard print head, the AMS 2 Pro and AMS HT units with spool
+  type, color and amount, empty slots, and "either" for the nozzle they feed with the filament track switch.
+  Still unconfirmed: the door when open, the cutter and laser tool codes, a unit that feeds only one nozzle, the
+  Developer Mode signal when it is on, the printer menu names, and whether the color `00000000` means clear
+  filament.
 - Automatic checks on GitHub (tests, typecheck, lint, dependency audit, CodeQL, OpenSSF Scorecard, dependency
   review, DCO sign-off, secret scanning) and a CODEOWNERS file.
 - Repository settings: private vulnerability reporting (`SECURITY.md` points to it), secret scanning and branch
