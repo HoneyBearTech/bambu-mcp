@@ -1,6 +1,8 @@
 import "./setup.js";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import v8 from "node:v8";
+import vm from "node:vm";
 import { isObject } from "../src/json.js";
 import {
   MAX_DEPTH,
@@ -268,6 +270,42 @@ describe("merging updates", () => {
     assert.ok(size(report) <= MAX_STATUS_BYTES);
     assert.equal(parseErrors(report).length, 256);
     assert.equal(readErrors(report).truncated, true);
+  });
+
+  it("doesn't keep the memory of long texts it has cut", () => {
+    v8.setFlagsFromString("--expose-gc");
+    const gc = vm.runInNewContext("gc") as () => void;
+    const heap = () => {
+      gc();
+      return process.memoryUsage().heapUsed;
+    };
+    let report = {};
+    const before = heap();
+    for (let round = 0; round < 48; round++) {
+      const slot = round % 24;
+      const tray = [{ id: slot % 4, tray_sub_brands: `${round}${"x".repeat(900_000)}` }];
+      // Parsed from text, as messages are.
+      const message = JSON.stringify({ ams: { ams: [{ id: 128 + (slot >> 2), tray }] } });
+      report = mergeReport(report, JSON.parse(message));
+    }
+    // Whatever was still whole is cut too, so all that is left is small.
+    report = mergeReport(report, { vt_tray: { id: 255, tray_type: "x".repeat(MAX_STATUS_BYTES) } });
+    const grown = heap() - before;
+    assert.ok(size(report) < 100_000);
+    const slots = parseAms(report).units.flatMap((unit) => unit.slots);
+    assert.equal(slots.filter((slot) => slot.spool?.name?.length === 200).length, 24);
+    // Holding on to the 24 originals takes over 21 MB.
+    assert.ok(grown < 8_000_000, `the heap grew by ${grown} bytes`);
+  });
+
+  it("cuts a text without changing the characters it keeps", () => {
+    const text = `é\u{1f600}\ud800${"ü".repeat(300)}`;
+    const filler = "x".repeat(MAX_STATUS_BYTES);
+    const after = mergeReport(
+      {},
+      { vt_tray: { id: 254, tray_type: text, tag_uid: filler } },
+    ) as any;
+    assert.equal(after.vt_tray.tray_type, text.slice(0, 256));
   });
 
   it("knows whether the error list was really cut", () => {

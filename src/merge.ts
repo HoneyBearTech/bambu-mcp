@@ -136,6 +136,15 @@ function mergeObject(
   return result;
 }
 
+/**
+ * The start of a text, in memory of its own. What slice() gives can point into
+ * the original, which then stays in memory as a whole. Decoding bytes always
+ * makes a new string, and UTF-16 keeps every character as it was.
+ */
+function startOf(text: string): string {
+  return Buffer.from(text.slice(0, MAX_COMPACT_TEXT), "utf16le").toString("utf16le");
+}
+
 /** Only what the tools read of a value, with long texts cut. */
 function compact(value: unknown, shape: Shape, tally: Tally): unknown {
   if (Array.isArray(value) && isListShape(shape)) {
@@ -162,7 +171,7 @@ function compact(value: unknown, shape: Shape, tally: Tally): unknown {
   }
   if (typeof value === "string" && value.length > MAX_COMPACT_TEXT) {
     tally.dropped += 1;
-    return value.slice(0, MAX_COMPACT_TEXT);
+    return startOf(value);
   }
   return value;
 }

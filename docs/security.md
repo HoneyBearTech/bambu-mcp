@@ -21,7 +21,8 @@
   server hangs up.
 - **What it keeps is limited, and it says when something is missing.** Main fields that no tool reads aren't
   kept. Lists are cut at 256 entries and objects at 512 fields; the fields the tools read come first, at every
-  level. At most 2 MB of status is kept. When more arrives, the server first drops details that no tool reads,
+  level. At most 2 MB of status is kept. When more arrives, the server first drops details that no tool reads
+  and cuts texts longer than 256 characters,
   then whole parts of the status, starting with the one that holds the most older data. It never drops the
   error list, though a list that is far too large is cut. What it leaves out is counted in the log. If it came
   from the errors, the AMS or the nozzles and tool head, the answers say that there may be more, until the
