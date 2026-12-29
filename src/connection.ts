@@ -7,7 +7,7 @@ import { MqttClient } from "mqtt";
 import { BAMBU_CA_CERTIFICATES } from "./bambuCa.js";
 import type { PrinterConfig } from "./config.js";
 import { errorMessage, log } from "./log.js";
-import { isObject, type JsonObject } from "./json.js";
+import { isObject, type JsonObject, parseJson } from "./json.js";
 import { INFO_FIELDS } from "./fields.js";
 import { mergeReport, pick } from "./merge.js";
 import { captureRawErrors, type RawErrors } from "./rawErrors.js";
@@ -401,7 +401,7 @@ export class PrinterConnection {
     }
     try {
       const text = payload.toString("utf8");
-      this.#apply(JSON.parse(text), text);
+      this.#apply(parseJson(text), text);
     } catch (error) {
       // Not the error's text: a JSON error quotes the message it failed on.
       const reason = error instanceof SyntaxError ? "it isn't valid JSON" : "it can't be read";

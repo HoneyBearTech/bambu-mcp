@@ -338,6 +338,28 @@ describe("the server, started as a chat app does", () => {
     }
   });
 
+  it("never takes a number it would have to round for a code, or for no error", async () => {
+    const hidden = '{"attr":83886592,"code":196618}';
+    const { hms: _, print_error: __, ...rest } = fixture("h2d").pushall.print;
+    for (const errors of [
+      '"print_error":0,"hms":[{"attr":83886592,"code":196618.00000000001}]',
+      `"print_error":1e-400,"hms":[${hidden}]`,
+      `"print_error":0,"hms":[${hidden},{"attr":9007199254740993,"code":1e-400}]`,
+    ]) {
+      const printer = await printerWith();
+      printer.setStatus(null);
+      const server = startServer(SERVER, printerSettings(printer));
+      await server.initialize();
+      const answers = server.callTool("get_printer_status");
+      await until(() => printer.requests.some(({ body }) => body.pushing), "it asked");
+      await printer.sendReport(`{"print":${JSON.stringify(rest).slice(0, -1)},${errors}}}`);
+      const now = read(await answers);
+      assert.equal(now.activeErrors, null, errors);
+      assert.match(now.activeErrorsNote, /isn't known whether there are errors/);
+      assert.equal(read(await server.callTool("get_printer_errors")).errors, null);
+    }
+  });
+
   it("never keeps or shows the raw error fields", async () => {
     const status = fixture("h2d").pushall;
     status.print.hms = [{ attr: 50331904, code: 65543, note: "RAWVALUE" }];
