@@ -12,7 +12,11 @@ export async function runServer(options: Omit<ConnectionOptions, "rawErrors"> = 
   // even when they are missing or the printer is off.
   let connection: PrinterConnection | undefined;
   const getConnection = () => {
-    connection ??= new PrinterConnection(loadConfig(), options);
+    connection ??= new PrinterConnection(loadConfig(), {
+      ...options,
+      // Whatever the caller passes: what the chat app gets never includes raw fields.
+      rawErrors: false,
+    });
     return connection;
   };
 

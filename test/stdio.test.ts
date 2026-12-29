@@ -365,15 +365,15 @@ describe("the server, started as a chat app does", () => {
     status.print.hms = [{ attr: 50331904, code: 65543, note: "RAWVALUE" }];
     Object.assign(status.print, { err: "RAWVALUE", err2: "RAWVALUE", fail_reason: "RAWVALUE" });
     const settings = printerSettings(await printerWith(status));
-    const server = start(SERVER, settings, ["--raw-errors"]);
+    // The test's own start script asks for them, and says on stderr if it got any.
+    const raw = { ...settings, BAMBU_TEST_RAW_ERRORS: "true" };
+    const server = start(SERVER, raw, ["--raw-errors"]);
     cleanups.push(() => server.child.kill("SIGKILL"));
     await server.initialize();
     for (const name of TOOLS) assert.ok(!(await server.callTool(name)).isError, name);
     assert.doesNotMatch(server.output.stdout + server.output.stderr, /RAWVALUE|fail_reason/);
-    for (const file of ["index.ts", "server.ts", "tools.ts"]) {
-      const source = fs.readFileSync(path.join(repo, "src", file), "utf8");
-      assert.doesNotMatch(source, /rawErrors(?!">)/, file);
-    }
+    assert.match(server.output.stderr, /snapshot without raw errors/);
+    assert.doesNotMatch(server.output.stderr, /snapshot with raw errors/);
   });
 
   it("never shows the access code when the printer refuses it", async () => {

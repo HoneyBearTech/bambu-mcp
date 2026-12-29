@@ -1,9 +1,8 @@
-import path from "node:path";
-import type { JsonObject } from "./json.js";
-import { cleanText } from "./values.js";
+import { isObject, type JsonObject } from "./json.js";
 
 // Only for `npm run check-printer -- --raw-errors`: what the printer sent about
-// its errors, exactly as it sent it, and the scrubber for that output.
+// its errors, and the check that every text in that output has to pass. A text
+// that isn't known to be harmless is replaced, never searched for secrets.
 
 const RAW_FIELDS = [
   "gcode_state",
@@ -15,104 +14,143 @@ const RAW_FIELDS = [
   "hms",
 ] as const;
 
-/** The fields that name the job and its file. They are kept only to scrub them. */
+/** The fields that name the job and its file. They are kept only to recognize them. */
 const NAME_FIELDS = ["subtask_name", "gcode_file"] as const;
+
+const MAX_NAMES = 32;
+const MAX_NAME_BYTES = 1024;
 
 export interface RawErrors {
   /** The latest value of each raw field the printer has sent. */
-  fields: JsonObject;
-  /** Every job name, file name and printer address seen while connected. None may be shown. */
-  hide: ReadonlySet<string>;
+  readonly fields: JsonObject;
+  /** The job and file names seen while connected, the most recent first. */
+  readonly names: readonly string[];
+  /** True once there was a name that isn't in `names`: too many, too long, or not a text. */
+  readonly namesLost: boolean;
+  /** The printer's network address. */
+  readonly address: string | undefined;
 }
 
-/** Adds what one status message says. `payload` is the message that `print` was read from. */
+/** Adds what one status message says. It keeps parts of `print`, and never changes or refuses it. */
 export function captureRawErrors(
   before: RawErrors | undefined,
-  payload: string,
   print: JsonObject,
   address: string | undefined,
 ): RawErrors {
-  // Keeps numbers as they were written: reading them could round them.
-  const message = JSON.parse(payload, (_key, value, { source }) =>
-    typeof value === "number" && source !== undefined ? JSON.rawJSON(source) : value,
-  );
   const fields: JsonObject = { ...before?.fields };
   for (const name of RAW_FIELDS) {
-    if (Object.hasOwn(print, name)) fields[name] = message.print[name];
+    if (Object.hasOwn(print, name)) fields[name] = print[name];
   }
-  const hide = new Set(before?.hide);
-  if (address) hide.add(address);
-  for (const name of NAME_FIELDS) {
-    const value = Object.hasOwn(print, name) ? print[name] : undefined;
-    if (typeof value === "string" || typeof value === "number") hide.add(String(value));
+  let names = [...(before?.names ?? [])];
+  let namesLost = before?.namesLost ?? false;
+  for (const field of NAME_FIELDS) {
+    const value = Object.hasOwn(print, field) ? print[field] : null;
+    if (value === null || value === "") continue;
+    const name = typeof value === "number" ? String(value) : value;
+    if (typeof name !== "string" || Buffer.byteLength(name) > MAX_NAME_BYTES) {
+      namesLost = true;
+      continue;
+    }
+    names = [name, ...names.filter((known) => known !== name)];
   }
-  return { fields, hide };
+  if (names.length > MAX_NAMES) namesLost = true;
+  return { fields, names: names.slice(0, MAX_NAMES), namesLost, address };
 }
 
-/** Characters that could change how a terminal shows the text, written as in JSON. */
-function escapeInvisible(json: string): string {
-  return json.replace(/[^\P{C}\n]/gu, (character) =>
-    character
-      .split("")
-      .map((unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, "0")}`)
-      .join(""),
-  );
+export interface PrivateValues {
+  accessCode: string;
+  serial: string;
+  /** The configured address, and the one it stands for. */
+  addresses: readonly (string | undefined)[];
+  names: readonly string[];
+  /** Some names are not known, so only numbers can be shown. */
+  namesLost: boolean;
 }
 
-export function describeRawErrors({ fields }: RawErrors): string {
-  const sent = Object.fromEntries(
-    RAW_FIELDS.filter((name) => Object.hasOwn(fields, name)).map((name) => [name, fields[name]]),
-  );
-  const notSent = RAW_FIELDS.filter((name) => !Object.hasOwn(fields, name));
-  return [
-    "Raw error fields, as the printer sent them:",
-    escapeInvisible(JSON.stringify(sent, null, 2)),
-    ...(notSent.length > 0 ? [`Not sent: ${notSent.join(", ")}.`] : []),
-  ].join("\n");
-}
+const HEX_DIGITS = /^[0-9A-Fa-f]*$/;
+const SHORT_WORD = /^[A-Za-z0-9_.:-]{1,24}$/;
+const NUMERIC = /^-?\d*(\.\d+)?$/;
+/** Shorter private values, such as a job named "0", would hide too much else. */
+const MIN_PRIVATE_LENGTH = 4;
+const FILE_EXTENSIONS = /(\.(gcode|3mf|stl|step|stp|obj))+$/;
 
-const FILE_EXTENSIONS = /(\.(gcode|3mf|stl|step|stp|obj))+$/i;
-/** Shorter parts of a file name, such as "1", would hide too much else. */
-const MIN_PART_LENGTH = 4;
+const normalize = (text: string) => text.normalize("NFKC").toLowerCase().trim();
 
-/** The other ways a name can turn up: without its folder or extension, in a URL, or inside JSON. */
+/** A name as it is, without its folder, and without its extension. */
 function formsOf(name: string): string[] {
-  const file = path.posix.basename(name);
-  const parts = [file, file.replace(FILE_EXTENSIONS, "")];
-  return [name, ...parts.filter((part) => part.length >= MIN_PART_LENGTH)].flatMap((form) => [
-    form,
-    cleanText(form),
-    // It throws on half a character, so that is replaced first.
-    encodeURIComponent(form.toWellFormed()),
-    escapeInvisible(JSON.stringify(form).slice(1, -1)),
-  ]);
+  const whole = normalize(name);
+  const file = whole.split(/[\\/]/).at(-1) ?? whole;
+  return [whole, file, file.replace(FILE_EXTENSIONS, "")];
 }
 
-/** Lower case for plain letters only, so that every character keeps its place. */
-const fold = (text: string) => text.replace(/[A-Z]+/g, (letters) => letters.toLowerCase());
+/** Gives the text itself if it can be shown, and otherwise a placeholder. */
+export type ShowText = (text: string) => string;
 
-/**
- * Replaces each of these values, in upper or lower case, with "[hidden]". Values
- * that overlap are replaced together, so that no part of either is left.
- */
-export function makeScrubber(values: Iterable<string>): (text: string) => string {
-  const forms = new Set([...values].flatMap(formsOf).map(fold));
-  return (text) => {
-    const folded = fold(text);
-    const found: [start: number, end: number][] = [];
-    for (const form of forms) {
-      if (!form.trim()) continue;
-      for (let at = folded.indexOf(form); at >= 0; at = folded.indexOf(form, at + form.length)) {
-        found.push([at, at + form.length]);
-      }
-    }
-    found.sort(([a], [b]) => a - b);
-    let result = "";
-    let done = 0;
-    for (const [start, end] of found) {
-      if (start >= done) result += `${text.slice(done, start)}[hidden]`;
-      done = Math.max(done, end);
-    }
-    return result + text.slice(done);
+export interface Checker {
+  text: ShowText;
+  /** The same for any JSON value. The result is always a JSON value too. */
+  json: (value: unknown) => unknown;
+}
+
+export function makeChecker(values: PrivateValues): Checker {
+  const longEnough = (form: string) => form.length >= MIN_PRIVATE_LENGTH;
+  const settings = [values.accessCode, values.serial].map(normalize).filter(longEnough);
+  const hidden = [
+    ...settings,
+    ...values.addresses.flatMap((address) => (address ? [normalize(address)] : [])),
+    ...values.names.flatMap(formsOf),
+  ].filter(longEnough);
+
+  const canShow = (text: string) => {
+    if (!(HEX_DIGITS.test(text) || SHORT_WORD.test(text))) return false;
+    if (values.namesLost && !NUMERIC.test(text)) return false;
+    const normal = normalize(text);
+    return !hidden.some((form) => normal.includes(form));
   };
+  const text: ShowText = (value) => (canShow(value) ? value : `[text, ${value.length} characters]`);
+
+  /** Numbers are shown as sent, but the access code and the serial number never are. */
+  const number = (value: number | RawJSON) => {
+    const written = JSON.stringify(value).toLowerCase();
+    return settings.some((form) => written.includes(form)) ? "[number, hidden]" : value;
+  };
+
+  const object = (value: JsonObject) => {
+    const replaced = new Map<string, number>();
+    // Two field names of the same length must not become one.
+    const field = (name: string) => {
+      const shown = text(name);
+      if (shown === name) return name;
+      const count = (replaced.get(shown) ?? 0) + 1;
+      replaced.set(shown, count);
+      return count === 1 ? shown : `${shown} (${count})`;
+    };
+    // Not by assignment: a field can be called __proto__.
+    return Object.fromEntries(Object.entries(value).map(([name, v]) => [field(name), json(v)]));
+  };
+
+  const json = (value: unknown): unknown => {
+    if (typeof value === "string") return text(value);
+    if (typeof value === "number" || JSON.isRawJSON(value)) return number(value);
+    if (Array.isArray(value)) return value.map(json);
+    return isObject(value) ? object(value) : value;
+  };
+  return { text, json };
+}
+
+/** The raw fields as text: JSON, and what there is to say about it. */
+export function describeRawErrors({ fields, namesLost }: RawErrors, check: Checker): string {
+  const sent = RAW_FIELDS.filter((name) => Object.hasOwn(fields, name));
+  const notSent = RAW_FIELDS.filter((name) => !Object.hasOwn(fields, name));
+  const shown = Object.fromEntries(sent.map((name) => [name, check.json(fields[name])]));
+  return [
+    "Raw error fields, as the printer sent them (some texts are replaced):",
+    JSON.stringify(shown, null, 2),
+    ...(notSent.length > 0 ? [`Not sent: ${notSent.join(", ")}.`] : []),
+    ...(namesLost
+      ? [
+          "Too many or too long job or file names to check against, so every text that isn't a number is replaced.",
+        ]
+      : []),
+  ].join("\n");
 }

@@ -106,7 +106,7 @@ describe("npm run check-printer -- --raw-errors", () => {
     attr: 0x05000200,
     code: 0x0003000a,
     timestamp: 1798000000,
-    extra: { deep: ["as sent", null, true] },
+    extra: { deep: ["as_sent", null, true] },
   };
   const raw = {
     gcode_state: "IDLE",
@@ -135,7 +135,7 @@ describe("npm run check-printer -- --raw-errors", () => {
 
   it("prints none of it without the option", async () => {
     const { stdout } = await check(raw, []);
-    assert.doesNotMatch(stdout, /Raw error|timestamp|as sent|fail_reason|err2|50348044/);
+    assert.doesNotMatch(stdout, /Raw error|timestamp|as_sent|fail_reason|err2|50348044/);
     assert.match(stdout, /Job: +Grandma's "secret" gift/);
   });
 
@@ -146,7 +146,7 @@ describe("npm run check-printer -- --raw-errors", () => {
     assert.deepEqual(Object.keys(rawPart(stdout)), ["gcode_state", "print_error", "hms"]);
   });
 
-  it("scrubs the printer's details and the names, wherever they turn up", async () => {
+  it("replaces texts with the printer's details or the names, wherever they turn up", async () => {
     const planted = [
       `code ${ACCESS_CODE}, serial ${SERIAL} or ${SERIAL.toLowerCase()}`,
       "from 127.0.0.1:8883 and LOCALHOST",
@@ -162,12 +162,31 @@ describe("npm run check-printer -- --raw-errors", () => {
       undefined,
       { BAMBU_HOST: "localhost" },
     );
-    assert.match(stdout, /"code \[hidden\], serial \[hidden\] or \[hidden\]"/);
+    const [entry] = rawPart(stdout).hms;
+    assert.ok(entry.planted.every((text: string) => /^\[text, \d+ characters\]$/.test(text)));
+    assert.equal(entry["[text, 14 characters]"], "[number, hidden]");
     assert.match(stdout, /"timestamp": 1798000000/);
     const secrets = [ACCESS_CODE, SERIAL, "127.0.0.1", "localhost", "Grandma", "secret", "vase"];
     for (const secret of secrets) {
       const shown = (stdout + stderr).toLowerCase().includes(secret.toLowerCase());
       assert.ok(!shown, `${secret} is shown`);
     }
+  });
+
+  it("shows only numbers, and says so, when a name is too long to keep", async () => {
+    const { stdout } = await check({ ...raw, subtask_name: "x".repeat(1025) });
+    assert.match(stdout, /Too many or too long job or file names.*is replaced\./);
+    const { gcode_state, print_error, err } = rawPart(stdout);
+    assert.deepEqual([gcode_state, print_error, err], ["[text, 4 characters]", 0, "0"]);
+    assert.doesNotMatch(stdout, /as_sent|xxx/);
+  });
+
+  it("never quotes an unexpected error", async () => {
+    const settings = printerSettings({ port: 99_999_999, ca: "" });
+    const plain = await run(settings);
+    assert.match(plain.stderr, /99999999/);
+    const { code, stderr } = await run(settings, undefined, ["--raw-errors"]);
+    assert.equal(code, 1);
+    assert.equal(stderr, "Check failed: something unexpected went wrong.\n");
   });
 });

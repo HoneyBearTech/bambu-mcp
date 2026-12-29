@@ -13,7 +13,10 @@ import { mergeReport, pick } from "./merge.js";
 import { captureRawErrors, type RawErrors } from "./rawErrors.js";
 import { hasStatus, isAmsPartial, isComplete, missingSections, type Section } from "./sections.js";
 
-/** A problem worded for the person using the tool. Never holds the address, serial or access code. */
+/**
+ * A problem worded for the person using the tool. Never holds the address, serial
+ * or access code. With a `cause`, it quotes the words of another program.
+ */
 export class PrinterError extends Error {}
 
 export interface ConnectionOptions {
@@ -105,7 +108,9 @@ function describeMqttError(error: unknown): PrinterError {
         "printer's screen; it changes when it is refreshed there.",
     );
   }
-  return new PrinterError(`The connection to the printer failed: ${errorMessage(error)}`);
+  return new PrinterError(`The connection to the printer failed: ${errorMessage(error)}`, {
+    cause: error,
+  });
 }
 
 function logDropped(count: number): void {
@@ -400,8 +405,7 @@ export class PrinterConnection {
       return;
     }
     try {
-      const text = payload.toString("utf8");
-      this.#apply(parseJson(text), text);
+      this.#apply(parseJson(payload.toString("utf8")));
     } catch (error) {
       // Not the error's text: a JSON error quotes the message it failed on.
       const reason = error instanceof SyntaxError ? "it isn't valid JSON" : "it can't be read";
@@ -411,7 +415,7 @@ export class PrinterConnection {
     this.#wake();
   }
 
-  #apply(message: unknown, text: string): void {
+  #apply(message: unknown): void {
     if (!isObject(message)) return;
     const { print, info } = message;
     if (isObject(info) && info.command === "get_version" && Array.isArray(info.module)) {
@@ -421,12 +425,14 @@ export class PrinterConnection {
     if (!isObject(print)) return;
     if (print.command !== undefined && print.command !== "push_status") return;
     // Always merged, never replaced: no report is sure to hold everything.
-    this.#print = mergeReport(this.#print ?? {}, print, logDropped);
-    // After the merge, which refuses a report that is nested too deeply.
-    if (this.#keepRawErrors) {
-      const address = this.#socket?.remoteAddress;
-      this.#rawErrors = captureRawErrors(this.#rawErrors, text, print, address);
-    }
+    // This refuses a report that is nested too deeply.
+    const merged = mergeReport(this.#print ?? {}, print, logDropped);
+    const rawErrors = this.#keepRawErrors
+      ? captureRawErrors(this.#rawErrors, print, this.#socket?.remoteAddress)
+      : undefined;
+    // Together, and only when nothing went wrong, so that they always tell the same.
+    this.#print = merged;
+    this.#rawErrors = rawErrors;
     if (hasStatus(print)) this.#updatedAt = new Date();
   }
 

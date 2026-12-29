@@ -1,4 +1,5 @@
 import type { PrinterSnapshot } from "./connection.js";
+import type { ShowText } from "./rawErrors.js";
 import { cutShort } from "./sections.js";
 import {
   parseAms,
@@ -6,11 +7,13 @@ import {
   parseStatus,
   readErrors,
   type Spool,
+  STATES,
   type Temperature,
 } from "./status.js";
 
 const UNKNOWN = "not reported";
 const MAX_ERRORS = 20;
+const H2D = "Bambu Lab H2D";
 
 function temperature(value: Temperature | null): string {
   if (!value) return UNKNOWN;
@@ -18,32 +21,47 @@ function temperature(value: Temperature | null): string {
   return `${value.currentC} °C (${value.targetC === 0 ? "heater off" : `target ${value.targetC} °C`})`;
 }
 
-function spool(value: Spool | null, empty: boolean): string {
+function spool(value: Spool | null, empty: boolean, show: ShowText): string {
   if (empty) return "empty";
   if (!value) return "unidentified spool";
   const left = value.remainingPercent === null ? null : `${value.remainingPercent}% left`;
-  const color = value.color === "#00000000" ? `${value.color} (transparent)` : value.color;
-  return [value.name ?? value.type ?? "unknown filament", color, left].filter(Boolean).join(", ");
+  const color = value.color && `#${show(value.color.slice(1))}`;
+  const name = value.name ?? value.type;
+  return [
+    name === null ? "unknown filament" : show(name),
+    color === "#00000000" ? `${color} (transparent)` : color,
+    left,
+  ]
+    .filter(Boolean)
+    .join(", ");
 }
 
-/** The short text `npm run check-printer` prints. */
-export function summarize(
-  { print, info, missing }: PrinterSnapshot,
-  { showJobName = true } = {},
-): string {
+/**
+ * The short text `npm run check-printer` prints. With `share`, it leaves out the
+ * job name, and every text that comes from the printer goes through `share`.
+ */
+export function summarize({ print, info, missing }: PrinterSnapshot, share?: ShowText): string {
+  const show: ShowText = share ?? ((text) => text);
   const about = parseInfo(print, info);
   const status = parseStatus(print);
   const ams = parseAms(print);
   const { faults, notShown, listReported, truncated } = readErrors(print);
   const developerMode = about.developerMode === null ? UNKNOWN : about.developerMode ? "on" : "off";
 
+  // Words of our own aren't checked: they are the same for every printer.
+  const model = about.model && (about.model === H2D ? H2D : show(about.model));
+  const isKnownState = status.state !== null && Object.values(STATES).includes(status.state);
+  const state = status.state && (isKnownState ? status.state : show(status.state));
+  // What is between the brackets is the printer's.
+  const toolHead = status.toolHead?.replace(/\((.*)\)$/, (_, type) => `(${show(type)})`);
+
   const lines = [
-    `Model:          ${about.model ?? UNKNOWN}`,
-    `Firmware:       ${about.firmware ?? UNKNOWN}`,
+    `Model:          ${model ?? UNKNOWN}`,
+    `Firmware:       ${about.firmware === null ? UNKNOWN : show(about.firmware)}`,
     `Developer Mode: ${developerMode}`,
-    `State:          ${status.state ?? UNKNOWN}`,
+    `State:          ${state ?? UNKNOWN}`,
     `Stage:          ${status.stage ?? UNKNOWN}`,
-    ...(showJobName ? [`Job:            ${status.jobName ?? "none"}`] : []),
+    ...(share ? [] : [`Job:            ${status.jobName ?? "none"}`]),
     `Progress:       ${status.progressPercent ?? "?"}%, layer ${status.layer ?? "?"} of ${status.totalLayers ?? "?"}, ${status.minutesLeft ?? "?"} min left`,
     ...status.nozzles.map(
       (nozzle) => `${`Nozzle (${nozzle.side}):`.padEnd(16)}${temperature(nozzle.temperature)}`,
@@ -51,15 +69,15 @@ export function summarize(
     `Bed:            ${temperature(status.bed)}`,
     `Chamber:        ${temperature(status.chamber)}`,
     `Door:           ${status.door ?? UNKNOWN}`,
-    `Tool head:      ${status.toolHead ?? UNKNOWN}`,
+    `Tool head:      ${toolHead ?? UNKNOWN}`,
     ...(ams.reported ? [] : ["AMS:            not reported"]),
     ...ams.units.flatMap((unit) => [
       `${unit.name} (${unit.model}), feeds nozzle: ${unit.feedsNozzle ?? UNKNOWN}`,
-      ...unit.slots.map((slot) => `  Slot ${slot.slot}: ${spool(slot.spool, slot.empty)}`),
+      ...unit.slots.map((slot) => `  Slot ${slot.slot}: ${spool(slot.spool, slot.empty, show)}`),
     ]),
     ...ams.externalSpools.map(
       (external) =>
-        `External spool (${external.feedsNozzle}): ${spool(external.spool, external.empty)}`,
+        `External spool (${external.feedsNozzle}): ${spool(external.spool, external.empty, show)}`,
     ),
     ...(listReported ? [] : ["Error list:     not reported yet"]),
     ...(faults.length > 0
