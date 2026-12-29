@@ -328,7 +328,8 @@ describe("the server, started as a chat app does", () => {
       const unsure = await ask({ hms });
       assert.equal(unsure.now.activeErrors, null);
       assert.match(unsure.now.activeErrorsNote, /isn't known whether there are errors/);
-      assert.ok(unsure.now.errorsNotShownOnPrinter > 0);
+      const least = hms.length > 256 ? "at least 256" : "at least 1";
+      assert.equal(unsure.now.errorsNotShownOnPrinter, least);
       assert.equal(unsure.list.errors, null);
       assert.match(unsure.list.message, /isn't known whether there are errors/);
       assert.deepEqual(unsure.list.notShownOnPrinter[0], shown);

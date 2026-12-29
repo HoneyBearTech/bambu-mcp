@@ -53,7 +53,9 @@ function errorCount(print: JsonObject): object {
     ...(activeErrorsNote === null
       ? { activeErrors: count }
       : { activeErrors: count > 0 ? `at least ${count}` : null, activeErrorsNote }),
-    ...(hidden > 0 ? { errorsNotShownOnPrinter: hidden } : {}),
+    ...(hidden > 0
+      ? { errorsNotShownOnPrinter: activeErrorsNote === null ? hidden : `at least ${hidden}` }
+      : {}),
   };
 }
 
@@ -162,7 +164,8 @@ export function registerTools(server: McpServer, getConnection: GetConnection): 
       "temperatures of both nozzles, the bed and the chamber (in °C, current and target; target 0 " +
       "means off), the door, the mounted tool head and the number of active errors. " +
       "`errorsNotShownOnPrinter` counts codes that the printer reports but doesn't show on its own " +
-      "screen; they are not active errors. Null means the printer didn't report it. Read-only.",
+      'screen; they are not active errors. "At least" a number means that the error list wasn\'t read ' +
+      "completely. Null means the printer didn't report it. Read-only.",
     ({ print }) => ({ ...parseStatus(print), ...nozzlesNote(print), ...errorCount(print) }),
   );
 
