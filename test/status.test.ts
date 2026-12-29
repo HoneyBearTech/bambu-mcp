@@ -326,11 +326,11 @@ describe("the printed summary", () => {
         updatedAt: new Date(),
         stale: false,
       });
-    const junk = Object.fromEntries(Array.from({ length: 513 }, (_, index) => [`x${index}`, 1]));
+    const unreadable = Array.from({ length: 257 }, () => ({}));
     assert.match(show([]), /Errors: +none/);
     assert.doesNotMatch(show([]), /Too large/);
-    assert.doesNotMatch(show([junk]), /Errors: +none/);
-    assert.match(show([junk]), /Too large to keep completely.*: error list\./);
+    assert.doesNotMatch(show(unreadable), /Errors: +none/);
+    assert.match(show(unreadable), /Too large to keep completely.*: error list\./);
   });
 });
 

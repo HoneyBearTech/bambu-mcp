@@ -17,9 +17,8 @@ All notable changes to bambu-mcp are documented here. The format follows
   been reported; until then the server soon asks the printer again.
 - Every answer says how old the printer's last report is. After 30 seconds without a report the server asks for
   a new one, and marks its answer as outdated if none comes. Reports without any actual value don't count.
-- Limits on what the printer can send: messages over 1 MB or nested too deeply are ignored, long lists
-  and objects with too many fields are cut, at most 2 MB of status is kept, and `get_printer_errors` lists at most 20 errors.
-  The fields the tools read are kept first, and data no tool reads can't crowd them out. When part of
+- Limits on what the printer can send: messages over 1 MB or nested too deeply are ignored, long lists and texts
+  are cut, only the values the tools read are kept, and `get_printer_errors` lists at most 20 errors. When part of
   the errors, the AMS or the nozzles had to be left out, the answers say so until that same part has been
   sent again.
 - A connection that proves it is talking to your printer: the certificate must be signed by Bambu Lab and name

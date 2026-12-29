@@ -9,7 +9,7 @@ import type { PrinterConfig } from "./config.js";
 import { errorMessage, log } from "./log.js";
 import { isObject, type JsonObject } from "./json.js";
 import { INFO_FIELDS } from "./fields.js";
-import { mergeReport } from "./merge.js";
+import { mergeReport, pick } from "./merge.js";
 import { hasStatus, isAmsPartial, isComplete, missingSections, type Section } from "./sections.js";
 
 /** A problem worded for the person using the tool. Never holds the address, serial or access code. */
@@ -405,7 +405,7 @@ export class PrinterConnection {
     if (!isObject(message)) return;
     const { print, info } = message;
     if (isObject(info) && info.command === "get_version" && Array.isArray(info.module)) {
-      this.#info = mergeReport({}, info, logDropped, INFO_FIELDS);
+      this.#info = pick(info, INFO_FIELDS, logDropped);
     }
     // Other commands are answers to other programs' requests, not status.
     if (!isObject(print)) return;

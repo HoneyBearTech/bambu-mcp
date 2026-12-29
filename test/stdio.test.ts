@@ -224,11 +224,11 @@ describe("the server, started as a chat app does", () => {
   });
 
   it("says so when it had to leave out part of what the printer sent", async () => {
-    const junk = Object.fromEntries(Array.from({ length: 512 }, (_, index) => [`x${index}`, 1]));
     const status = fixture("h2d").pushall;
-    status.print.hms = [{ ...junk, attr: 50331904, code: 65543 }];
-    status.print.ams = { ...junk, ...status.print.ams };
-    status.print.device = { ...junk, ...status.print.device };
+    const repeat = (entry: object) => Array.from({ length: 256 }, () => entry);
+    status.print.hms = [{ attr: 50331904, code: 65543 }, ...repeat({ note: "SECRET" })];
+    status.print.vir_slot.unshift(...repeat(status.print.vir_slot[0]));
+    status.print.device.nozzle.info.push(...repeat(status.print.device.nozzle.info[0]));
     const printer = await printerWith(status);
     const server = startServer(SERVER, printerSettings(printer));
     await server.initialize();
@@ -244,11 +244,11 @@ describe("the server, started as a chat app does", () => {
     assert.equal(errors.errors.length, 1);
     assert.match(errors.message, /there may be more errors/);
     assert.match(server.output.stderr, /Left \d+ entries out of an oversized report/);
-    assert.ok(!server.output.stderr.includes("x511"), "the log doesn't show what it was");
+    assert.ok(!server.output.stderr.includes("SECRET"), "the log doesn't show what it was");
 
     // Without a single readable alert, that still isn't "no errors".
     const unknown = fixture("h2d").pushall;
-    unknown.print.hms = [{ ...junk, x512: 1 }];
+    unknown.print.hms = repeat({}).concat({});
     const other = startServer(SERVER, printerSettings(await printerWith(unknown)));
     await other.initialize();
     assert.equal(read(await other.callTool("get_printer_status")).activeErrors, null);

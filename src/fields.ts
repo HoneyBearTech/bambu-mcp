@@ -1,6 +1,6 @@
 // The one list of fields the tools read from the printer's reports. The parser's
 // types come from it, so reading a field that isn't here doesn't compile, and
-// the merge uses it to decide what must survive the size limits.
+// the merge keeps nothing else.
 
 const VALUE = "value";
 

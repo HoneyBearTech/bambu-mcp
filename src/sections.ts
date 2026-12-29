@@ -60,10 +60,6 @@ export const SECTION_OF: ReadonlyMap<string, Section> = new Map<keyof RawPrint, 
   ["device", "nozzles and tool head"],
 ]);
 
-export const ERROR_FIELDS: ReadonlySet<string> = new Set(
-  [...SECTION_OF].filter(([, section]) => section === "error list").map(([name]) => name),
-);
-
 const isReported = (value: unknown) => typeof value === "string" || typeof value === "number";
 
 function hasAms({ ams }: RawPrint): boolean {

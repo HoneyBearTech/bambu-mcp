@@ -6,7 +6,6 @@ import { isObject } from "./json.js";
 // There are only as many paths as there are fields and parts that the tools read.
 //
 // Some losses have no path of their own, and are noted with what they were part of:
-//   `device.*`     fields of an object that no tool reads
 //   `ams.ams[?]`   entries with an id that no tool shows
 //   `hms[]`        anything in a list that is always sent as a whole
 
@@ -20,10 +19,6 @@ export interface Place {
 
 export function topLevel(name: string): Place {
   return { path: name, collective: false, entryId: null };
-}
-
-export function unreadIn(place: Place): Place {
-  return place.collective ? place : { ...place, path: `${place.path}.*`, collective: true };
 }
 
 export function fieldIn(place: Place, name: string): Place {
@@ -61,12 +56,6 @@ export class Losses {
     this.paths.add(path);
   }
 
-  /** One entry or field was left out. */
-  drop(place: Place): void {
-    this.dropped += 1;
-    this.add(place);
-  }
-
   /** Notes everything the tools read of a value that is given up. */
   addAll(value: unknown, shape: Shape | undefined, place: Place): void {
     if (place.collective) {
@@ -74,7 +63,6 @@ export class Losses {
     } else if (isObject(value) && isObjectShape(shape)) {
       for (const [name, child] of Object.entries(value)) {
         if (Object.hasOwn(shape, name)) this.addAll(child, shape[name], fieldIn(place, name));
-        else this.add(unreadIn(place));
       }
     } else if (Array.isArray(value) && isListShape(shape)) {
       const [entryShape, ids] = shape;
@@ -95,18 +83,17 @@ export class Losses {
     if (this.paths.size === 0 || collective) return;
     this.paths.delete(path);
     this.paths.delete(`${path}[]`);
-    if (!isObject(value)) this.paths.delete(`${path}.*`);
     if (!Array.isArray(value)) this.paths.delete(`${path}[?]`);
   }
 
   /**
-   * Forgets the parts without a path of their own if the printer sent the whole
-   * object or list again: `held` and `sent` are what we have and what came, by name or path.
+   * Forgets the entries without a path of their own if the printer sent the whole
+   * list again: `held` and `sent` are the ids we have and those that came.
    */
   restated({ path }: Place, held: () => Iterable<string>, sent: () => ReadonlySet<string>): void {
     if (this.paths.size === 0 || !this.paths.has(path)) return;
-    const names = sent();
-    for (const name of held()) if (!names.has(name)) return;
+    const ids = sent();
+    for (const id of held()) if (!ids.has(id)) return;
     this.paths.delete(path);
   }
 }
