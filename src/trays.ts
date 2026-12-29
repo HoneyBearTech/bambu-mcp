@@ -94,6 +94,29 @@ export function byId<Entry extends { readonly id?: unknown }>(
   return result;
 }
 
+/** What one report says about each slot. A unit's list of slots is only gone through once. */
+function presenceReader(news: RawPrint["ams"]) {
+  const units = byId(news?.ams);
+  const trays = new Map<number, Map<number, RawTray>>();
+  return (unitId: number, slot: number): boolean | null => {
+    let unitTrays = trays.get(unitId);
+    if (!unitTrays) {
+      unitTrays = byId<RawTray>(units.get(unitId)?.tray);
+      trays.set(unitId, unitTrays);
+    }
+    return reportedPresence(unitTrays.get(slot), news?.tray_exist_bits, unitId, slot);
+  };
+}
+
+/** Tells which AMS units, and which spools in them, an update says are not there. */
+export function goneFromAms(update: JsonObject): (unitId: number, slot: number | null) => boolean {
+  const news = (update as RawPrint).ams;
+  const presence = presenceReader(news);
+  return (unitId, slot) =>
+    unitExists(news?.ams_exist_bits, unitId) === false ||
+    (slot !== null && presence(unitId, slot) === false);
+}
+
 /**
  * Settles which AMS units and spools are there after `update` was merged into
  * `merged`. A removed spool's details are dropped, so they can't come back.
@@ -103,17 +126,16 @@ export function settleAms(merged: JsonObject, update: JsonObject): JsonObject {
   const news = (update as RawPrint).ams;
   if (!isObject(ams) || !Array.isArray(ams.ams) || !isObject(news)) return merged;
 
-  const updatedUnits = byId(news.ams);
+  const presence = presenceReader(news);
   const units = ams.ams.flatMap((unit: unknown) => {
     const unitId = isObject(unit) ? idNumber(unit) : null;
     if (!isObject(unit) || unitId === null) return [unit];
     if (unitExists(news.ams_exist_bits, unitId) === false) return [];
     if (!Array.isArray(unit.tray)) return [unit];
-    const updatedTrays = byId(updatedUnits.get(unitId)?.tray);
     const tray = unit.tray.map((entry: unknown) => {
       const slot = isObject(entry) ? idNumber(entry) : null;
       if (!isObject(entry) || slot === null) return entry;
-      const reported = reportedPresence(updatedTrays.get(slot), news.tray_exist_bits, unitId, slot);
+      const reported = presence(unitId, slot);
       if (reported === null) return entry;
       return reported ? { ...entry, [HAS_SPOOL]: true } : { id: entry.id, [HAS_SPOOL]: false };
     });

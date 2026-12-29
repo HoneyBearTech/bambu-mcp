@@ -20,7 +20,8 @@ All notable changes to bambu-mcp are documented here. The format follows
 - Limits on what the printer can send: messages over 1 MB or nested too deeply are ignored, long lists
   and objects with too many fields are cut, at most 2 MB of status is kept, and `get_printer_errors` lists at most 20 errors.
   The fields the tools read are kept first, and data no tool reads can't crowd them out. When part of
-  the errors, the AMS or the nozzles had to be left out, the answers say so.
+  the errors, the AMS or the nozzles had to be left out, the answers say so until that same part has been
+  sent again.
 - A connection that proves it is talking to your printer: the certificate must be signed by Bambu Lab and name
   the configured serial number. `BAMBU_INSECURE_SKIP_TLS_VERIFY` can switch this off, with a warning in every
   answer.

@@ -1,6 +1,6 @@
 import { PRINT_FIELDS, type RawPrint } from "./fields.js";
 import { isObject, type JsonObject } from "./json.js";
-import { byId, hexBits, POSSIBLE_UNITS, slotOccupied, slotsOf, unitExists } from "./trays.js";
+import { byId, goneFromAms, POSSIBLE_UNITS, slotOccupied, slotsOf, unitExists } from "./trays.js";
 
 /**
  * Fields that say something about the printer. A message without any of them
@@ -108,43 +108,52 @@ export interface CutShort {
   errorsSent: number | null;
 }
 
-const NOTHING_CUT: CutShort = { sections: new Set(), errorsSent: null };
+interface Cuts {
+  /** What was lost and hasn't come again: see losses.ts. */
+  paths: ReadonlySet<string>;
+  errorsSent: number | null;
+}
+
+const NOTHING_CUT: Cuts = { paths: new Set(), errorsSent: null };
+
+function cutsOf(print: JsonObject): Cuts {
+  return (print as { [CUT_SHORT]?: Cuts })[CUT_SHORT] ?? NOTHING_CUT;
+}
 
 export function cutShort(print: JsonObject): CutShort {
-  return (print as { [CUT_SHORT]?: CutShort })[CUT_SHORT] ?? NOTHING_CUT;
-}
-
-/** Does this one report state the whole section, so that nothing left out earlier still matters? */
-function statesAll(section: Section, update: RawPrint): boolean {
-  if (section === "error list") return Array.isArray(update.hms);
-  if (section === "AMS") {
-    // Without the presence bits, a report may cover just the unit that changed.
-    const { ams } = update;
-    return (
-      hexBits(ams?.ams_exist_bits) !== null &&
-      hexBits(ams?.tray_exist_bits) !== null &&
-      hasAms(update)
-    );
+  const { paths, errorsSent } = cutsOf(print);
+  const sections = new Set<Section>();
+  for (const [field, section] of SECTION_OF) {
+    if ([...paths].some((path) => path.match(/^\w+/)?.[0] === field)) sections.add(section);
   }
-  return hasNozzles(update) && Array.isArray(update.device?.nozzle?.info);
+  return { sections, errorsSent };
 }
 
-/** Remembers with a merged status which sections were cut, until the printer states them in full again. */
+/** What was lost before, except from AMS units and spools that this update says are gone. */
+export function stillLost(print: JsonObject, update: JsonObject): string[] {
+  const { paths } = cutsOf(print);
+  if (paths.size === 0) return [];
+  const isGone = goneFromAms(update);
+  return [...paths].filter((path) => {
+    const [, unit, slot] = /^ams\.ams\[(\d+)\](?:\.tray\[(\d+)\])?/.exec(path) ?? [];
+    return unit === undefined || !isGone(Number(unit), slot === undefined ? null : Number(slot));
+  });
+}
+
+/** Remembers with a merged status what was lost from it. */
 export function noteCuts(
   merged: JsonObject,
   update: JsonObject,
-  cutNow: ReadonlySet<Section>,
+  paths: ReadonlySet<string>,
 ): JsonObject {
-  const before = cutShort(merged);
-  const kept = [...before.sections].filter((section) => !statesAll(section, update));
-  const sections = new Set([...kept, ...cutNow]);
-  const { [CUT_SHORT]: _, ...result } = merged as JsonObject & { [CUT_SHORT]?: CutShort };
-  if (sections.size === 0) return result;
+  const before = cutsOf(merged);
+  const { [CUT_SHORT]: _, ...result } = merged as JsonObject & { [CUT_SHORT]?: Cuts };
+  if (paths.size === 0) return result;
   const { hms } = merged;
   const sent = Array.isArray(update.hms) ? update.hms.length : null;
   const errorsSent =
     sent === null ? before.errorsSent : Array.isArray(hms) && sent > hms.length ? sent : null;
-  return Object.assign(result, { [CUT_SHORT]: { sections, errorsSent } satisfies CutShort });
+  return Object.assign(result, { [CUT_SHORT]: { paths, errorsSent } satisfies Cuts });
 }
 
 /**

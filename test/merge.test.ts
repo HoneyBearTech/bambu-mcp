@@ -325,6 +325,109 @@ describe("merging updates", () => {
     assert.equal((report as any).ams.ams.length, 1, "they are one unit");
   });
 
+  describe("a section that was cut short", () => {
+    const names = (count: number, from = 1_000) =>
+      Array.from({ length: count }, (_, index) => ({ id: from + index }));
+    const isCut = (report: any, section: string) => cuts(report).includes(section as any);
+    const send = (report: any, ...updates: object[]) =>
+      updates.reduce((merged: any, update) => mergeReport(merged, update as any), report);
+
+    it("stays so until the same nozzle entry comes again", () => {
+      const { extruder, nozzle } = full().device;
+      const [right, left] = nozzle.info;
+      const cut = send(
+        {},
+        { device: { extruder, nozzle: { info: [right, ...names(255), left] } } },
+      );
+      assert.equal(parseStatus(cut).nozzles[1]!.type, null);
+      const section = "nozzles and tool head";
+      assert.ok(isCut(cut, section));
+      // The list is full of other entries, so make room as a new connection would not.
+      const room = { ...cut, device: { ...cut.device, nozzle: { info: [right] } } };
+      const others = send(room, { device: { extruder, nozzle: { info: [right] } } });
+      assert.ok(isCut(others, section), "only the right nozzle came");
+      const part = send(others, { device: { nozzle: { info: [{ id: 1, diameter: 0.4 }] } } });
+      assert.ok(isCut(part, section), "its type is still missing");
+      assert.ok(!isCut(send(part, { device: { nozzle: { info: [left] } } }), section));
+    });
+
+    it("stays so until a lost external spool comes again", () => {
+      const { ams, vir_slot } = full();
+      const [left, right] = vir_slot;
+      const cut = send({}, { ams, vir_slot: [...names(256), left, right] });
+      assert.ok(isCut(cut, "AMS"));
+      const room = { ...cut, vir_slot: [] };
+      assert.ok(isCut(send(room, { ams }), "AMS"), "an ordinary AMS report");
+      assert.ok(isCut(send(room, { ams, vir_slot: [left] }), "AMS"), "only one of the two");
+      assert.ok(!isCut(send(room, { vir_slot: [left] }, { vir_slot: [right] }), "AMS"));
+    });
+
+    it("stays so until every other part that was given up comes again", () => {
+      const { device } = full();
+      const long = "x".repeat(MAX_STATUS_BYTES);
+      const section = "nozzles and tool head";
+      const cut = send({}, { device: { ...device, ext_tool: { mount: 1, type: long } } });
+      const { ext_tool, ...rest } = device;
+      assert.ok(isCut(cut, section));
+      assert.ok(isCut(send(cut, { device: rest }), section), "the tool head wasn't sent");
+      assert.ok(!isCut(send(cut, { device }), section));
+
+      // A whole block that was dropped, because even what the tools read of it was too large.
+      const text = "é".repeat(250);
+      const info = Array.from({ length: 256 }, (_, id) => ({ id, type: text, diameter: text }));
+      const extruder = { state: 2, info: info.map(({ id }) => ({ id, temp: text, snow: text })) };
+      const tray = Array.from({ length: 6 }, (_, id) => ({
+        id,
+        tray_type: text,
+        tray_color: text,
+      }));
+      const ams = {
+        ams: Array.from({ length: 256 }, (_, id) => ({ id, humidity: text, tray })),
+      };
+      const dropped = send({}, { device: { ...device, nozzle: { info }, extruder } }, { ams });
+      assert.ok(!("device" in dropped) && "ams" in dropped);
+      const nozzles = send(dropped, {
+        device: { extruder: device.extruder, nozzle: device.nozzle },
+      });
+      assert.equal(parseStatus(nozzles).nozzles.length, 2);
+      assert.ok(isCut(nozzles, section), "nothing about the bed or the tool head yet");
+    });
+
+    it("tells the print error from the list of alerts", () => {
+      const cut = send({}, { hms: [], print_error: "9".repeat(MAX_STATUS_BYTES) });
+      assert.ok(isCut(cut, "error list"));
+      assert.ok(isCut(send(cut, { hms: [alert] }), "error list"));
+      assert.ok(!isCut(send(cut, { print_error: 0 }), "error list"));
+      const list = send({}, { hms: Array.from({ length: 300 }, () => alert) });
+      assert.ok(isCut(send(list, { print_error: 0 }), "error list"));
+      assert.equal(readErrors(send(list, { print_error: 0 })).entriesSent, 300);
+      assert.ok(!isCut(send(list, { hms: [] }), "error list"));
+    });
+
+    it("ends with a full report, also when the lost spool or unit is gone by then", () => {
+      const long = "x".repeat(MAX_STATUS_BYTES);
+      const report = (update: object) => ({ ...full(), ...update });
+      const tray = [{ id: "1", tray_type: long, tag_uid: "1" }];
+      const cut = send({}, full(), { ams: { ams: [{ id: "0", tray }] } });
+      assert.deepEqual(cuts(cut).includes("AMS"), true);
+      assert.deepEqual(cuts(send(cut, report({}))), []);
+      const only = send({}, { ams: { ams: [{ id: "0", tray }] } });
+      assert.ok(isCut(only, "AMS"));
+      const emptied = { ams: { ams: [{ id: "0", tray: [{ id: "1", state: 10 }] }] } };
+      assert.ok(!isCut(send(only, emptied), "AMS"));
+      assert.ok(!isCut(send(only, { ams: { ams_exist_bits: "2" } }), "AMS"));
+    });
+
+    it("stays so when more was lost than can be remembered", () => {
+      const units = Array.from({ length: 256 }, (_, id) => ({
+        id,
+        tray: [...names(256), ...Array.from({ length: 30 }, (_, slot) => ({ id: slot, state: 1 }))],
+      }));
+      const cut = send({}, { ams: { ams: units } });
+      assert.ok(isCut(send(cut, full()), "AMS"));
+    });
+  });
+
   it("knows whether the error list was really cut", () => {
     const list = (length: number) => Array.from({ length }, () => alert);
     for (const [length, sent] of [
