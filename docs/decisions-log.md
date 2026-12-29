@@ -31,7 +31,7 @@ Newest first.
 
 ### Review findings rejected or left open
 - None rejected. Two fix rounds fixed every finding raised in the first two reviews.
-- Left open after the last review (not yet fixed; listed in the roadmap): the 512-field cap can drop fields an
+- Left open after the last review (fixed on 2026-12-29, see below): the 512-field cap can drop fields an
   alert or the nozzle list needs; the 2 MB cap keeps unused data (such as camera settings) and can then refuse a
   useful update; an update made only of empty nested blocks still counts as fresh; an AMS unit counts as reported
   when only some of its occupied slots are; exactly 256 alerts trigger a wrong "list cut" note; and one test
@@ -40,3 +40,27 @@ Newest first.
   in normal use; the 256 case is a counting mistake. None of them can change the printer.
 - Left for the real printer: the H2D's certificate chain, door and nozzle-feed bit meanings, cutter tool code,
   the Developer Mode bit on newer firmware, and the printer menu names in the README.
+
+## 2026-12-29 - bambu-h2d-mcp: extra fix round
+
+- **Decision:** the owner asked on the pull request for the open review items to be fixed before merging. One more
+  round fixed all six, and then each re-check's new findings, until the independent review approved.
+- **What changed in the design:** the server now keeps only the fields the tools read, at every level, and only
+  parts an H2D can have (nozzles 0-1, AMS units 0-3 and 128-135 and their slots, external spools 254-255). Every
+  list id is stored as a number. Texts are cut to 256 characters when they arrive and copied, so the cut text
+  doesn't keep the long original in memory. Numbers, codes and ids are never cut: a value that can't be read
+  exactly, or is out of range, becomes unknown and the answer says so. An error list with any unreadable code is
+  "unknown", never "no errors". A "data was cut short" note stays until the part that was lost is sent again.
+  Progress counts as reported only when it can be read.
+- **Why:** each earlier size limit (512 fields per object, 2 MB of kept data) protected memory but could drop or
+  hide data the tools needed. Keeping only what the tools read keeps the largest possible status under 1.5 MB,
+  so those limits were removed. The limits on each incoming message (1 MB, 2 MB unfinished, nesting depth 32)
+  stay.
+- **Alternatives rejected:** tuning the old limits again (each tuning opened a new hole); giving read fields
+  priority under the old limits (kept unused data and still needed a 2 MB eviction step).
+- **Findings rejected:** none.
+- **Left open:** a print error code sent as an unquoted number in an odd form (such as `1e-400`) is rounded to 0
+  while the message is read and shows as "no error". Fixing it means reading the original number text while
+  parsing. No real printer is known to send numbers like that. Listed in the roadmap.
+- **Also changed:** a filament colour of `00000000` with a filament type is shown as transparent instead of
+  blank. This is the likely meaning (a clear PETG spool in the sample data), not yet confirmed on a real printer.

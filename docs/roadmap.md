@@ -15,9 +15,9 @@ Developer Mode, which requires LAN Only Mode and so turns off the Bambu Handy ap
 
 ## Next up
 
-- Fix the review items left open by the first version (see `docs/decisions-log.md`, 2026-12-28): field and size
-  caps that can drop needed data, empty updates counting as fresh, partial AMS slot lists, the 256-alert note, and
-  one test that fails now and then under heavy load.
+- Read a numeric error code exactly as it was written in the message, so that a code sent as an unquoted number
+  in an odd form (such as `1e-400`) can't be rounded to 0 and read as "no error" (see `docs/decisions-log.md`,
+  2026-12-29).
 - Confirm the first version against a real H2D with `npm run check-printer`: certificate chain, door and
   nozzle-feed bits, cutter tool code, the Developer Mode bit and the printer menu names.
 - Automatic checks on GitHub (tests, typecheck, lint, dependency audit, CodeQL, OpenSSF Scorecard, dependency
