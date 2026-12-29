@@ -31,11 +31,21 @@ const STATUS_FIELDS: ReadonlySet<string> = new Set([
   "wifi_signal",
 ]);
 
+/** Fields about the message itself, at any level. */
+const BOOKKEEPING = new Set(["command", "sequence_id", "msg", "reason", "result"]);
+
+/** Is there an actual value in here, and not only empty objects and lists? */
+function holdsValue(value: unknown): boolean {
+  if (Array.isArray(value)) return value.some(holdsValue);
+  if (!isObject(value)) return value !== null && value !== undefined;
+  return Object.entries(value).some(([name, child]) => !BOOKKEEPING.has(name) && holdsValue(child));
+}
+
+/** Whether a report says anything about the printer's status. */
 export function hasStatus(report: JsonObject): boolean {
-  return Object.entries(report).some(([name, value]) => {
-    if (!STATUS_FIELDS.has(name) || value === null) return false;
-    return !isObject(value) || Object.keys(value).length > 0;
-  });
+  return Object.entries(report).some(
+    ([name, value]) => STATUS_FIELDS.has(name) && holdsValue(value),
+  );
 }
 
 export type Section = "job status" | "error list" | "AMS" | "nozzles and tool head";

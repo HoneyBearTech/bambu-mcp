@@ -318,13 +318,16 @@ describe("when the printer goes quiet", () => {
     const printer = await printerWith();
     const connection = connect(printer, { timeoutMs: 700 }, quiet);
     const first = await connection.getSnapshot();
-    printer.setStatus({
-      print: { command: "push_status", sequence_id: "7", msg: 1, ams: {}, unheard_of: 1 },
-    });
-    await goStale();
-    const second = await connection.getSnapshot();
-    assert.equal(second.stale, true);
-    assert.deepEqual(second.updatedAt, first.updatedAt);
+    for (const print of [
+      { command: "push_status", sequence_id: "7", msg: 1, ams: {}, unheard_of: 1 },
+      { device: { extruder: {} } },
+    ]) {
+      printer.setStatus({ print });
+      await goStale();
+      const second = await connection.getSnapshot();
+      assert.equal(second.stale, true);
+      assert.deepEqual(second.updatedAt, first.updatedAt);
+    }
   });
 
   it("keeps asking until the essential parts have come, but not too often", async () => {

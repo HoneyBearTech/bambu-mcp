@@ -10,7 +10,7 @@ import {
   mergeReport,
 } from "../src/merge.js";
 import { PRINT_FIELDS } from "../src/fields.js";
-import { cutShort, missingSections } from "../src/sections.js";
+import { cutShort, hasStatus, missingSections } from "../src/sections.js";
 import { parseAms, parseErrors, parseStatus, readErrors } from "../src/status.js";
 import { fixture } from "./support/fakePrinter.js";
 
@@ -281,6 +281,31 @@ describe("merging updates", () => {
       assert.equal(errors.faults.length, Math.min(length, 256));
       assert.equal(errors.truncated, sent !== null, `${length} entries`);
       assert.equal(errors.entriesSent, sent);
+    }
+  });
+
+  it("only counts a report as status when it holds a value", () => {
+    for (const nothing of [
+      {},
+      { device: { extruder: {} } },
+      { device: { extruder: { info: [] } } },
+      { ams: { ams: [{ tray: [{}, null] }] } },
+      { device: { sequence_id: "7", command: "push_status" } },
+      { command: "push_status", sequence_id: "7", msg: 1 },
+      { hms: [] },
+      { gcode_state: null },
+      { unheard_of: 1 },
+    ]) {
+      assert.equal(hasStatus(nothing), false, JSON.stringify(nothing));
+    }
+    for (const something of [
+      { mc_percent: 0 },
+      { subtask_name: "" },
+      { device: { extruder: { info: [{ id: 1, temp: 0 }] } } },
+      { stg: [1] },
+      { wifi_signal: "-50dBm" },
+    ]) {
+      assert.equal(hasStatus(something), true, JSON.stringify(something));
     }
   });
 
