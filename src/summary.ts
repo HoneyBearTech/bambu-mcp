@@ -36,6 +36,12 @@ function spool(value: Spool | null, empty: boolean, show: ShowText): string {
     .join(", ");
 }
 
+/** What to say when there is no error to show, which only means "none" if everything was read. */
+function noErrorsShown(listReported: boolean, truncated: boolean): string {
+  if (truncated) return "unknown (the error list couldn't be read completely)";
+  return listReported ? "none" : "unknown (the printer hasn't sent its error list yet)";
+}
+
 /**
  * The short text `npm run check-printer` prints. With `share`, it leaves out the
  * job name, and every text that comes from the printer goes through `share`.
@@ -82,9 +88,7 @@ export function summarize({ print, info, missing }: PrinterSnapshot, share?: Sho
     ...(listReported ? [] : ["Error list:     not reported yet"]),
     ...(faults.length > 0
       ? ["Errors:"]
-      : listReported && !truncated
-        ? ["Errors:         none"]
-        : []),
+      : [`Errors:         ${noErrorsShown(listReported, truncated)}`]),
     ...faults
       .slice(0, MAX_ERRORS)
       .map((error) => `  ${error.code} (${error.severity ?? error.kind}): ${error.link}`),

@@ -423,10 +423,29 @@ describe("the printed summary", () => {
     const many = (length: number) => show({ hms: Array.from({ length }, () => hidden) });
     assert.match(many(25), /Errors: +none\nNot shown.*, and 5 more$/);
     for (const unsure of [show({ hms: [hidden, {}] }), many(300)]) {
-      assert.doesNotMatch(unsure, /Errors:/);
-      assert.match(unsure, /\nNot shown on the printer: .*\nNot read completely.*: error list\./);
+      assert.match(
+        unsure,
+        /\nErrors: +unknown \(the error list couldn't be read completely\)\nNot shown on the printer: .*\nNot read completely.*: error list\./,
+      );
     }
     assert.match(many(300), /and at least 236 more\n/);
+    const halfRead = show({ hms: [hidden, { attr: "x", code: 1 }] });
+    assert.match(
+      halfRead,
+      /\nErrors: +unknown \(.*\)\nNot shown on the printer: 0500-0200-0003-000A/,
+    );
+    const { hms: _, ...noList } = laser().pushall.print;
+    const notSent = {
+      print: noList,
+      info: undefined,
+      missing: [],
+      updatedAt: new Date(),
+      stale: false,
+    };
+    assert.match(
+      summarize(notSent),
+      /\nErrors: +unknown \(the printer hasn't sent its error list yet\)/,
+    );
   });
 });
 
