@@ -1,0 +1,27 @@
+# Changelog
+
+All notable changes to bambu-mcp are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
+[Semantic Versioning](https://semver.org/).
+
+## [Unreleased]
+
+### Added
+
+- A read-only MCP server for the Bambu Lab H2D, over the local network, with four tools:
+  `get_printer_status`, `get_ams_status`, `get_printer_errors` and `get_printer_info`.
+- `get_printer_status` includes the stage of the job, such as bed leveling or changing filament.
+- `get_ams_status` says so plainly when the printer reports no AMS data.
+- Answers list which parts of the status the printer hasn't reported yet, and never say that there are no errors
+  before the printer has sent its error list. The AMS counts as reported once every slot that holds a spool has
+  been reported; until then the server soon asks the printer again.
+- Every answer says how old the printer's last report is. After 30 seconds without a report the server asks for
+  a new one, and marks its answer as outdated if none comes. Reports without any actual value don't count.
+- Limits on what the printer can send: messages over 1 MB or nested too deeply are ignored, long lists and texts
+  are cut, only the values the tools read are kept, and `get_printer_errors` lists at most 20 errors. When part of
+  the errors, the AMS or the nozzles had to be left out, the answers say so until that same part has been
+  sent again.
+- A connection that proves it is talking to your printer: the certificate must be signed by Bambu Lab and name
+  the configured serial number. `BAMBU_INSECURE_SKIP_TLS_VERIFY` can switch this off, with a warning in every
+  answer.
+- `npm run check-printer`, which connects once and prints a short summary.

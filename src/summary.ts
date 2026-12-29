@@ -1,0 +1,83 @@
+import type { PrinterSnapshot } from "./connection.js";
+import { cutShort } from "./sections.js";
+import {
+  parseAms,
+  parseInfo,
+  parseStatus,
+  readErrors,
+  type Spool,
+  type Temperature,
+} from "./status.js";
+
+const UNKNOWN = "not reported";
+const MAX_ERRORS = 20;
+
+function temperature(value: Temperature | null): string {
+  if (!value) return UNKNOWN;
+  if (value.targetC === null) return `${value.currentC} °C`;
+  return `${value.currentC} °C (${value.targetC === 0 ? "heater off" : `target ${value.targetC} °C`})`;
+}
+
+function spool(value: Spool | null, empty: boolean): string {
+  if (empty) return "empty";
+  if (!value) return "unidentified spool";
+  const left = value.remainingPercent === null ? null : `${value.remainingPercent}% left`;
+  const color = value.color === "#00000000" ? `${value.color} (transparent)` : value.color;
+  return [value.name ?? value.type ?? "unknown filament", color, left].filter(Boolean).join(", ");
+}
+
+/** The short text `npm run check-printer` prints. */
+export function summarize({ print, info, missing }: PrinterSnapshot): string {
+  const about = parseInfo(print, info);
+  const status = parseStatus(print);
+  const ams = parseAms(print);
+  const { faults, listReported, truncated } = readErrors(print);
+  const developerMode = about.developerMode === null ? UNKNOWN : about.developerMode ? "on" : "off";
+
+  const lines = [
+    `Model:          ${about.model ?? UNKNOWN}`,
+    `Firmware:       ${about.firmware ?? UNKNOWN}`,
+    `Developer Mode: ${developerMode}`,
+    `State:          ${status.state ?? UNKNOWN}`,
+    `Stage:          ${status.stage ?? UNKNOWN}`,
+    `Job:            ${status.jobName ?? "none"}`,
+    `Progress:       ${status.progressPercent ?? "?"}%, layer ${status.layer ?? "?"} of ${status.totalLayers ?? "?"}, ${status.minutesLeft ?? "?"} min left`,
+    ...status.nozzles.map(
+      (nozzle) => `${`Nozzle (${nozzle.side}):`.padEnd(16)}${temperature(nozzle.temperature)}`,
+    ),
+    `Bed:            ${temperature(status.bed)}`,
+    `Chamber:        ${temperature(status.chamber)}`,
+    `Door:           ${status.door ?? UNKNOWN}`,
+    `Tool head:      ${status.toolHead ?? UNKNOWN}`,
+    ...(ams.reported ? [] : ["AMS:            not reported"]),
+    ...ams.units.flatMap((unit) => [
+      `${unit.name} (${unit.model}), feeds nozzle: ${unit.feedsNozzle ?? UNKNOWN}`,
+      ...unit.slots.map((slot) => `  Slot ${slot.slot}: ${spool(slot.spool, slot.empty)}`),
+    ]),
+    ...ams.externalSpools.map(
+      (external) =>
+        `External spool (${external.feedsNozzle}): ${spool(external.spool, external.empty)}`,
+    ),
+    ...(listReported ? [] : ["Error list:     not reported yet"]),
+    ...(faults.length > 0
+      ? ["Errors:"]
+      : listReported && !truncated
+        ? ["Errors:         none"]
+        : []),
+    ...faults
+      .slice(0, MAX_ERRORS)
+      .map((error) => `  ${error.code} (${error.severity ?? error.kind}): ${error.link}`),
+  ];
+  if (faults.length > MAX_ERRORS) {
+    const left = faults.length - MAX_ERRORS;
+    lines.push(`  and ${truncated ? "at least " : ""}${left} more`);
+  }
+  const sections = new Set(cutShort(print).sections);
+  if (truncated) sections.add("error list");
+  const cut = [...sections];
+  if (cut.length > 0) {
+    lines.push(`Not read completely, so there may be more: ${cut.join(", ")}.`);
+  }
+  if (missing.length > 0) lines.push(`Not reported by the printer yet: ${missing.join(", ")}.`);
+  return lines.join("\n");
+}
