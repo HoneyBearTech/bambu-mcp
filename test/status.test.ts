@@ -247,6 +247,36 @@ describe("filament status", () => {
     assert.equal(units[0]!.feedsNozzle, "either");
   });
 
+  it("shows clear filament as transparent, but not where there is no spool", () => {
+    const { print } = spools().pushall;
+    assert.deepEqual(parseAms(print).units[3]!.slots[0], {
+      slot: 1,
+      empty: false,
+      spool: { type: "PETG", name: "PETG Basic", color: "#00000000", remainingPercent: 32 },
+    });
+    const summary = summarize({
+      print,
+      info: undefined,
+      missing: [],
+      updatedAt: new Date(),
+      stale: false,
+    });
+    assert.match(summary, /PETG Basic, #00000000 \(transparent\), 32% left/);
+    const { externalSpools } = parseAms({
+      vir_slot: [
+        { id: "254", tray_color: "00000000", tray_type: "", tray_sub_brands: "" },
+        { id: "255", tray_color: "00000000", tray_type: "TPU" },
+      ],
+    });
+    assert.deepEqual(
+      externalSpools.map(({ empty, spool }) => [empty, spool?.color]),
+      [
+        [true, undefined],
+        [false, "#00000000"],
+      ],
+    );
+  });
+
   it("uses the single external spool of older reports", () => {
     const { externalSpools } = parseAms({ vt_tray: { id: "255", tray_type: "PETG" } });
     assert.equal(externalSpools[0]!.spool!.type, "PETG");

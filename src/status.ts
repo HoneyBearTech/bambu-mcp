@@ -204,7 +204,7 @@ export interface Spool {
   /** Null when the slot has a spool the printer couldn't identify. */
   type: string | null;
   name: string | null;
-  /** #RRGGBBAA */
+  /** #RRGGBBAA, where #00000000 is clear filament. */
   color: string | null;
   /** Only known for spools with a Bambu tag. */
   remainingPercent: number | null;
@@ -241,13 +241,15 @@ const AMS_MODELS: Record<number, string> = { 1: "AMS", 2: "AMS lite", 3: "AMS 2 
 function parseSpool(tray: RawTray): Spool | null {
   const color = word(tray.tray_color);
   const remaining = wholeNumber(tray.remain, "state");
+  const type = text(tray.tray_type);
+  const name = text(tray.tray_sub_brands);
+  // All zeros is clear filament, but also what a holder without a spool reports.
+  const hasColor =
+    color !== null && /^[0-9a-fA-F]{8}$/.test(color) && (type || name || !/^0+$/.test(color));
   const spool: Spool = {
-    type: text(tray.tray_type),
-    name: text(tray.tray_sub_brands),
-    color:
-      color && /^[0-9a-fA-F]{8}$/.test(color) && !/^0+$/.test(color)
-        ? `#${color.toUpperCase()}`
-        : null,
+    type,
+    name,
+    color: hasColor ? `#${color.toUpperCase()}` : null,
     remainingPercent:
       remaining !== null && remaining >= 0 && remaining <= 100 && hasTag(tray) ? remaining : null,
   };

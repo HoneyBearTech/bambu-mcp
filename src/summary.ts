@@ -22,9 +22,8 @@ function spool(value: Spool | null, empty: boolean): string {
   if (empty) return "empty";
   if (!value) return "unidentified spool";
   const left = value.remainingPercent === null ? null : `${value.remainingPercent}% left`;
-  return [value.name ?? value.type ?? "unknown filament", value.color, left]
-    .filter(Boolean)
-    .join(", ");
+  const color = value.color === "#00000000" ? `${value.color} (transparent)` : value.color;
+  return [value.name ?? value.type ?? "unknown filament", color, left].filter(Boolean).join(", ");
 }
 
 /** The short text `npm run check-printer` prints. */

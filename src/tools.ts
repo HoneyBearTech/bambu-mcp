@@ -145,8 +145,8 @@ export function registerTools(server: McpServer, getConnection: GetConnection): 
     "get_ams_status",
     "Filament status",
     "The filament units (AMS, AMS 2 Pro, AMS HT) and external spools of the Bambu Lab H2D: type, " +
-      "color, amount left, humidity as the printer reports it (level 1 = wet to 5 = dry), and which " +
-      "nozzle each one feeds. Read-only.",
+      "color (#RRGGBBAA, where #00000000 is transparent), amount left, humidity as the printer reports " +
+      "it (level 1 = wet to 5 = dry), and which nozzle each one feeds. Read-only.",
     ({ print }) => amsStatus(print),
   );
 
