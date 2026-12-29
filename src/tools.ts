@@ -19,6 +19,8 @@ const NO_AMS_DATA =
 const NO_ERROR_LIST =
   "The printer hasn't reported its error list yet, so it isn't known whether there are (more) errors.";
 
+const NOT_SHOWN = "Bambu publishes no message for these codes, and the printer doesn't show them.";
+
 const AMS_CUT =
   "Part of the AMS data was too long or couldn't be read, and was left out. There may be more units or spools.";
 
@@ -46,8 +48,30 @@ function errorCount(print: JsonObject): object {
   const report = readErrors(print);
   const count = report.faults.length;
   const activeErrorsNote = errorsNote(report);
-  if (activeErrorsNote === null) return { activeErrors: count };
-  return { activeErrors: count > 0 ? `at least ${count}` : null, activeErrorsNote };
+  const hidden = report.notShown.length;
+  return {
+    ...(activeErrorsNote === null
+      ? { activeErrors: count }
+      : { activeErrors: count > 0 ? `at least ${count}` : null, activeErrorsNote }),
+    ...(hidden > 0
+      ? { errorsNotShownOnPrinter: activeErrorsNote === null ? hidden : `at least ${hidden}` }
+      : {}),
+  };
+}
+
+/** The codes that don't count as active errors, so that they are never silently dropped. */
+function notShownList({ notShown, truncated }: ErrorReport): object {
+  if (notShown.length === 0) return {};
+  const left = notShown.length - MAX_ERRORS;
+  return {
+    notShownOnPrinter: notShown.slice(0, MAX_ERRORS).map(({ code, kind }) => ({ code, kind })),
+    notShownOnPrinterNote: NOT_SHOWN,
+    ...(left > 0
+      ? {
+          notShownOnPrinterLeftOut: `${truncated ? "At least " : ""}${left} more of these codes are not listed here.`,
+        }
+      : {}),
+  };
 }
 
 function errorList(print: JsonObject): object {
@@ -61,6 +85,7 @@ function errorList(print: JsonObject): object {
     ...(left > 0
       ? { leftOut: `${truncated ? "At least " : ""}${left} more errors are not listed here.` }
       : {}),
+    ...notShownList(report),
   };
 }
 
@@ -137,7 +162,10 @@ export function registerTools(server: McpServer, getConnection: GetConnection): 
     "Printer status",
     "What the Bambu Lab H2D is doing right now: job, stage, progress, layer, minutes left, speed, the " +
       "temperatures of both nozzles, the bed and the chamber (in °C, current and target; target 0 " +
-      "means off), the door and the mounted tool head. Null means the printer didn't report it. Read-only.",
+      "means off), the door, the mounted tool head and the number of active errors. " +
+      "`errorsNotShownOnPrinter` counts codes that the printer reports but doesn't show on its own " +
+      'screen; they are not active errors. "At least" a number means that the error list wasn\'t read ' +
+      "completely. Null means the printer didn't report it. Read-only.",
     ({ print }) => ({ ...parseStatus(print), ...nozzlesNote(print), ...errorCount(print) }),
   );
 
@@ -155,7 +183,8 @@ export function registerTools(server: McpServer, getConnection: GetConnection): 
     "Printer errors",
     "The Bambu Lab H2D's active error codes, each with a link to look it up on Bambu Lab's support " +
       "site. An empty list means no active errors; null means it isn't known whether there are any; " +
-      "`message` then says why. Read-only.",
+      "`message` then says why. `notShownOnPrinter` lists codes that the printer reports but doesn't show " +
+      "on its own screen, because Bambu Lab publishes no message for them; they are not active errors. Read-only.",
     ({ print }) => errorList(print),
   );
 

@@ -134,6 +134,13 @@ function read(value: string | number, kind: Kind): string | number | null {
  * or when there was a value that can't be right.
  */
 export function keep(value: unknown, kind: Kind): { kept: unknown; lost: boolean } {
+  if (JSON.isRawJSON(value)) {
+    // A number that reading would round: see parseJson. That is fine for a
+    // temperature, but it can't be a whole number, a code or flags. A text field
+    // with a number in it means nothing, whatever the number.
+    const canRound = kind === "number" || kind === "text" || kind === "word" || kind === "tag";
+    return canRound ? keep(Number(value.rawJSON), kind) : { kept: null, lost: kind !== "id" };
+  }
   if (typeof value !== "string" && typeof value !== "number") return { kept: null, lost: false };
   const kept = read(value, kind);
   // Blank means that there is no value, not that it is wrong. An entry with an

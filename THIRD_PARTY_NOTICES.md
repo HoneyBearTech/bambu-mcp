@@ -7,6 +7,9 @@ This repository contains material from other projects:
   (`custom_components/bambu_lab/pybambu/certs/`).
 - `src/stages.ts`: the meanings of the printer's stage numbers, from ha-bambulab
   (`custom_components/bambu_lab/pybambu/const.py`), reworded.
+- `src/unpublishedCodes.ts`: the H2D error codes without a published message, from ha-bambulab's error catalogue
+  (`custom_components/bambu_lab/pybambu/hms_error_text/hms_en.json.gz`), checked against Bambu Lab's own H2D
+  catalogue. Only the codes, no message texts.
 - `test/fixtures/h2d.json` and `test/fixtures/h2d-external-spool.json`: sample H2D status reports from
   ha-bambulab (`custom_components/bambu_lab/pybambu/mock_data/`), with identifiers replaced.
 

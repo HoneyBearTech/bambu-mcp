@@ -4,7 +4,8 @@ import { describe, it } from "node:test";
 import v8 from "node:v8";
 import vm from "node:vm";
 import { isObject } from "../src/json.js";
-import { MAX_DEPTH, MAX_LIST_LENGTH, mergeReport, pick } from "../src/merge.js";
+import { MAX_DEPTH } from "../src/json.js";
+import { MAX_LIST_LENGTH, mergeReport, pick } from "../src/merge.js";
 import {
   INFO_FIELDS,
   isListShape,

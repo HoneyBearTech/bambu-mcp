@@ -8,6 +8,7 @@ import {
   parseInfo,
   parseStatus,
   PRINT_ERROR_LIST_URL,
+  readErrors,
   unpackTemperature,
 } from "../src/status.js";
 import { mergeReport } from "../src/merge.js";
@@ -325,6 +326,40 @@ describe("error codes", () => {
   });
 });
 
+describe("errors the printer doesn't show", () => {
+  const hidden = { attr: 0x05000200, code: 0x0003000a };
+  const real = { attr: 50331904, code: 65543 };
+  const split = (print: object) => {
+    const report = readErrors(mergeReport({}, { print_error: 0, ...print }));
+    const codes = (faults: { code: string }[]) => faults.map(({ code }) => code);
+    return { ...report, faults: codes(report.faults), notShown: codes(report.notShown) };
+  };
+
+  it("keeps a code without a published message apart from the active errors", () => {
+    const { faults, notShown, truncated } = split({ hms: [hidden] });
+    assert.deepEqual([faults, notShown, truncated], [[], ["0500-0200-0003-000A"], false]);
+  });
+
+  it("splits a mixed list, and does the same for a print error", () => {
+    const mixed = split({ hms: [hidden, real], print_error: 0x05008030 });
+    assert.deepEqual(mixed.faults, ["0300-0100-0001-0007"]);
+    assert.deepEqual(mixed.notShown, ["0500-8030", "0500-0200-0003-000A"]);
+    assert.deepEqual(split({ hms: [hidden], print_error: 117473286 }).faults, ["0700-8006"]);
+  });
+
+  it("keeps a code that differs in a single digit as an active error", () => {
+    const { faults, notShown } = split({ hms: [{ ...hidden, code: 0x0002000a }] });
+    assert.deepEqual([faults, notShown], [["0500-0200-0002-000A"], []]);
+  });
+
+  it("still knows that the list wasn't read completely", () => {
+    for (const hms of [[hidden, {}], Array.from({ length: 300 }, () => hidden)]) {
+      const { faults, notShown, truncated } = split({ hms });
+      assert.deepEqual([faults, notShown.length > 0, truncated], [[], true, true]);
+    }
+  });
+});
+
 describe("printer information", () => {
   it("reads the model, the firmware and Developer Mode", () => {
     const { pushall, get_version } = laser();
@@ -361,6 +396,56 @@ describe("the printed summary", () => {
     assert.doesNotMatch(show([]), /Not read completely/);
     assert.doesNotMatch(show(unreadable), /Errors: +none/);
     assert.match(show(unreadable), /Not read completely.*: error list\./);
+  });
+
+  it("lists the codes the printer doesn't show on a line of their own", () => {
+    const show = (print: object) =>
+      summarize({
+        print: mergeReport({}, { ...laser().pushall.print, ...print }),
+        info: undefined,
+        missing: [],
+        updatedAt: new Date(),
+        stale: false,
+      });
+    const hidden = { attr: 0x05000200, code: 0x0003000a };
+    const real = { attr: 50331904, code: 65543 };
+    const line = "\nNot shown on the printer: 0500-0200-0003-000A (health alert)";
+
+    assert.ok(show({ hms: [hidden] }).endsWith(`\nErrors:         none${line}`));
+    assert.doesNotMatch(show({ hms: [real] }), /Not shown on the printer/);
+    const mixed = show({ hms: [hidden, real], print_error: 0x05008030 });
+    assert.match(
+      mixed,
+      /\nErrors:\n {2}0300-0100-0001-0007 \(fatal\): \S+\nNot shown on the printer: /,
+    );
+    assert.match(mixed, /: 0500-8030 \(print error\), 0500-0200-0003-000A \(health alert\)$/);
+
+    const many = (length: number) => show({ hms: Array.from({ length }, () => hidden) });
+    assert.match(many(25), /Errors: +none\nNot shown.*, and 5 more$/);
+    for (const unsure of [show({ hms: [hidden, {}] }), many(300)]) {
+      assert.match(
+        unsure,
+        /\nErrors: +unknown \(the error list couldn't be read completely\)\nNot shown on the printer: .*\nNot read completely.*: error list\./,
+      );
+    }
+    assert.match(many(300), /and at least 236 more\n/);
+    const halfRead = show({ hms: [hidden, { attr: "x", code: 1 }] });
+    assert.match(
+      halfRead,
+      /\nErrors: +unknown \(.*\)\nNot shown on the printer: 0500-0200-0003-000A/,
+    );
+    const { hms: _, ...noList } = laser().pushall.print;
+    const notSent = {
+      print: noList,
+      info: undefined,
+      missing: [],
+      updatedAt: new Date(),
+      stale: false,
+    };
+    assert.match(
+      summarize(notSent),
+      /\nErrors: +unknown \(the printer hasn't sent its error list yet\)/,
+    );
   });
 });
 

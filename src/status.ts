@@ -7,9 +7,11 @@ import {
   type RawTray,
 } from "./fields.js";
 import { isObject, type JsonObject } from "./json.js";
+import type { ShowText } from "./rawErrors.js";
 import { cutShort } from "./sections.js";
 import { STAGES } from "./stages.js";
 import { hasSpool, hexBit, unitExists } from "./trays.js";
+import { UNPUBLISHED_HEALTH_ALERTS, UNPUBLISHED_PRINT_ERRORS } from "./unpublishedCodes.js";
 import { cleanText, hexBits, idNumber, MAX_SHOWN_TEXT, num, wholeNumber, word } from "./values.js";
 
 // Turns the printer's raw report into plain fields. Every raw field is treated
@@ -132,15 +134,15 @@ const STATES: Record<string, string> = {
 
 const SPEEDS: Record<number, string> = { 1: "silent", 2: "standard", 3: "sport", 4: "ludicrous" };
 
-function parseToolHead(print: RawPrint): string | null {
+function parseToolHead(print: RawPrint, show: ShowText): string | null {
   const tool = print.device?.ext_tool;
   if (!isObject(tool)) return null;
   const type = word(tool.type);
   const mounted = wholeNumber(tool.mount);
   if (mounted === 0 || (mounted === null && tool.type === "")) return "standard print head";
-  if (type?.startsWith("LB")) return `laser (${type})`;
-  if (type?.startsWith("CP")) return `cutter (${type})`;
-  return type ? `unknown tool (${type})` : null;
+  if (type?.startsWith("LB")) return `laser (${show(type)})`;
+  if (type?.startsWith("CP")) return `cutter (${show(type)})`;
+  return type ? `unknown tool (${show(type)})` : null;
 }
 
 /** What the printer is doing within the job, such as leveling the bed or changing filament. */
@@ -174,13 +176,17 @@ export interface PrinterStatus {
   toolHead: string | null;
 }
 
-export function parseStatus(report: JsonObject): PrinterStatus {
+/**
+ * `show` gets every text from the printer before it becomes part of an answer,
+ * except the job name.
+ */
+export function parseStatus(report: JsonObject, show: ShowText = (text) => text): PrinterStatus {
   const print: RawPrint = report;
   const state = word(print.gcode_state);
   const speed = wholeNumber(print.spd_lvl);
   const doorOpen = hexBit(print.stat, 23);
   return {
-    state: state && (STATES[state.toUpperCase()] ?? state.toLowerCase()),
+    state: state && (STATES[state.toUpperCase()] ?? show(state.toLowerCase())),
     stage: parseStage(print),
     jobName: text(print.subtask_name) ?? text(print.gcode_file),
     progressPercent: wholeNumber(print.mc_percent),
@@ -196,7 +202,7 @@ export function parseStatus(report: JsonObject): PrinterStatus {
       unpackTemperature(print.device?.ctc?.info?.temp) ??
       plainTemperature(print.chamber_temper, undefined),
     door: doorOpen === null ? null : doorOpen ? "open" : "closed",
-    toolHead: parseToolHead(print),
+    toolHead: parseToolHead(print, show),
   };
 }
 
@@ -377,6 +383,13 @@ export function healthAlertUrl(code: string): string {
   return url.href;
 }
 
+/** An alert on the list of codes without a message. Two of those end in 0000-0000. */
+function isUnpublishedAlert(attr: number | null, code: number | null): boolean {
+  if (attr === null || code === null) return false;
+  return UNPUBLISHED_HEALTH_ALERTS.has(groupsOfFour(hex(attr) + hex(code)));
+}
+
+/** Every error the printer sent, also those it doesn't show itself: see readErrors. */
 export function parseErrors(report: JsonObject): PrinterFault[] {
   const print: RawPrint = report;
   const errors: PrinterFault[] = [];
@@ -392,7 +405,9 @@ export function parseErrors(report: JsonObject): PrinterFault[] {
   for (const alert of objects(print.hms)) {
     const attr = code32(alert.attr);
     const code = code32(alert.code);
-    if (!attr || !code) continue;
+    if (attr === null || code === null) continue;
+    // Half an alert, unless it is known to look like that.
+    if ((attr === 0 || code === 0) && !isUnpublishedAlert(attr, code)) continue;
     const full = groupsOfFour(hex(attr) + hex(code));
     errors.push({
       code: full,
@@ -404,8 +419,16 @@ export function parseErrors(report: JsonObject): PrinterFault[] {
   return errors;
 }
 
+/** A code without a published message. The printer keeps some of these in its report but not on its screen. */
+function isNotShown({ code, kind }: PrinterFault): boolean {
+  return (kind === "print error" ? UNPUBLISHED_PRINT_ERRORS : UNPUBLISHED_HEALTH_ALERTS).has(code);
+}
+
 export interface ErrorReport {
+  /** The active errors. Whether there are any is judged by these alone. */
   faults: PrinterFault[];
+  /** Errors the printer sent but doesn't show, because their code has no published message. */
+  notShown: PrinterFault[];
   /** False until the printer has sent its error list: no faults then means nothing. */
   listReported: boolean;
   /** True when something was left out or can't be read, so there may be more faults than these. */
@@ -422,6 +445,7 @@ function hasUnreadableError({ print_error, hms }: RawPrint): boolean {
     (hms as NonNullable<RawPrint["hms"]>).some((alert) => {
       const attr = code32(alert?.attr);
       const code = code32(alert?.code);
+      if (isUnpublishedAlert(attr, code)) return false;
       // Both 0 is an empty entry. Only one of them is half an alert.
       return attr === null || code === null || (attr === 0) !== (code === 0);
     })
@@ -430,8 +454,10 @@ function hasUnreadableError({ print_error, hms }: RawPrint): boolean {
 
 export function readErrors(print: JsonObject): ErrorReport {
   const { sections, errorsSent } = cutShort(print);
+  const errors = parseErrors(print);
   return {
-    faults: parseErrors(print),
+    faults: errors.filter((error) => !isNotShown(error)),
+    notShown: errors.filter(isNotShown),
     listReported: Array.isArray(print.hms),
     truncated: sections.has("error list") || hasUnreadableError(print),
     entriesSent: errorsSent,

@@ -7,12 +7,23 @@ import { MqttClient } from "mqtt";
 import { BAMBU_CA_CERTIFICATES } from "./bambuCa.js";
 import type { PrinterConfig } from "./config.js";
 import { errorMessage, log } from "./log.js";
-import { isObject, type JsonObject } from "./json.js";
+import { isObject, type JsonObject, parseJson } from "./json.js";
 import { INFO_FIELDS } from "./fields.js";
 import { mergeReport, pick } from "./merge.js";
-import { hasStatus, isAmsPartial, isComplete, missingSections, type Section } from "./sections.js";
+import { captureRawErrors, noteUnreadNames, type RawErrors } from "./rawErrors.js";
+import {
+  hasStatus,
+  isAmsPartial,
+  isComplete,
+  missingSections,
+  noteUnreadErrors,
+  type Section,
+} from "./sections.js";
 
-/** A problem worded for the person using the tool. Never holds the address, serial or access code. */
+/**
+ * A problem worded for the person using the tool. Never holds the address, serial
+ * or access code. With a `cause`, it quotes the words of another program.
+ */
 export class PrinterError extends Error {}
 
 export interface ConnectionOptions {
@@ -23,6 +34,8 @@ export interface ConnectionOptions {
   freshnessMs?: number;
   /** The shortest time between two requests for the full status. Only the tests shorten it. */
   requestIntervalMs?: number;
+  /** Also keep the printer's error fields as sent. Only for `check-printer --raw-errors`, never the server. */
+  rawErrors?: boolean;
 }
 
 export interface PrinterSnapshot {
@@ -36,6 +49,8 @@ export interface PrinterSnapshot {
   updatedAt: Date;
   /** True when that is too long ago and the printer didn't answer a new request either. */
   stale: boolean;
+  /** Only with the `rawErrors` option. */
+  rawErrors?: RawErrors;
 }
 
 const MQTT_TLS_PORT = 8883;
@@ -44,8 +59,8 @@ const KEEPALIVE_SECONDS = 20;
 const FRESHNESS_MS = 30_000;
 /** Don't ask for the full status more often than this. */
 const REQUEST_INTERVAL_MS = 5_000;
-/** Real reports are far smaller. Anything larger is ignored. */
-const MAX_MESSAGE_BYTES = 1024 * 1024;
+/** The sample reports are 11 to 14 KB. Anything larger than this is ignored. */
+const MAX_MESSAGE_BYTES = 256 * 1024;
 /** Hang up when this much arrives without completing a message, instead of storing it. */
 const MAX_UNFINISHED_BYTES = 2 * MAX_MESSAGE_BYTES;
 /** Ask for the full status again when the last one is older than this, to catch anything updates left out. */
@@ -100,7 +115,9 @@ function describeMqttError(error: unknown): PrinterError {
         "printer's screen; it changes when it is refreshed there.",
     );
   }
-  return new PrinterError(`The connection to the printer failed: ${errorMessage(error)}`);
+  return new PrinterError(`The connection to the printer failed: ${errorMessage(error)}`, {
+    cause: error,
+  });
 }
 
 function logDropped(count: number): void {
@@ -118,6 +135,7 @@ export class PrinterConnection {
   readonly #ca: readonly string[];
   readonly #freshnessMs: number;
   readonly #requestIntervalMs: number;
+  readonly #keepRawErrors: boolean;
   #opening: Promise<void> | undefined;
   #refreshing: Promise<void> | undefined;
   #socket: tls.TLSSocket | undefined;
@@ -125,6 +143,9 @@ export class PrinterConnection {
   #closed = false;
   #print: JsonObject | undefined;
   #info: JsonObject | undefined;
+  #rawErrors: RawErrors | undefined;
+  /** A message was refused since the last request for the full status. */
+  #missedMessage = false;
   #askedAt = 0;
   #updatedAt = new Date(0);
   readonly #waiters = new Set<() => void>();
@@ -135,6 +156,7 @@ export class PrinterConnection {
     this.#ca = options.ca ?? BAMBU_CA_CERTIFICATES;
     this.#freshnessMs = options.freshnessMs ?? FRESHNESS_MS;
     this.#requestIntervalMs = options.requestIntervalMs ?? REQUEST_INTERVAL_MS;
+    this.#keepRawErrors = options.rawErrors ?? false;
   }
 
   get connected(): boolean {
@@ -182,11 +204,13 @@ export class PrinterConnection {
       missing: missingSections(print),
       updatedAt: this.#updatedAt,
       stale: this.#isStale(),
+      ...(this.#rawErrors ? { rawErrors: this.#rawErrors } : {}),
     };
   }
 
-  /** An AMS that is only partly reported is asked about again soon, but not waited for. */
+  /** What is only partly reported, or was missed, is asked about again soon, but not waited for. */
   #fullStatusMaxAge(): number {
+    if (this.#missedMessage) return this.#requestIntervalMs;
     const partial = this.#print !== undefined && isAmsPartial(this.#print);
     return partial ? this.#requestIntervalMs : FULL_STATUS_MAX_AGE_MS;
   }
@@ -364,6 +388,7 @@ export class PrinterConnection {
 
   #askForFullStatus(): void {
     this.#askedAt = Date.now();
+    this.#missedMessage = false;
     this.#publish({ pushing: { sequence_id: "0", command: "pushall" } });
   }
 
@@ -388,17 +413,31 @@ export class PrinterConnection {
   #receive(payload: Buffer): void {
     if (payload.length > MAX_MESSAGE_BYTES) {
       log(`Ignored a message from the printer that is too large (${payload.length} bytes).`);
+      this.#noteMissedMessage();
       return;
     }
     try {
-      this.#apply(JSON.parse(payload.toString("utf8")));
+      this.#apply(parseJson(payload.toString("utf8")));
     } catch (error) {
       // Not the error's text: a JSON error quotes the message it failed on.
       const reason = error instanceof SyntaxError ? "it isn't valid JSON" : "it can't be read";
       log(`Ignored a message from the printer: ${reason}.`);
+      this.#noteMissedMessage();
       return;
     }
     this.#wake();
+  }
+
+  /**
+   * The next update only says what changed since the message that was refused. So
+   * without this, an error that was in there would look like no error at all.
+   */
+  #noteMissedMessage(): void {
+    this.#missedMessage = true;
+    this.#print = noteUnreadErrors(this.#print ?? {});
+    if (this.#keepRawErrors) {
+      this.#rawErrors = noteUnreadNames(this.#rawErrors, this.#socket?.remoteAddress);
+    }
   }
 
   #apply(message: unknown): void {
@@ -411,7 +450,14 @@ export class PrinterConnection {
     if (!isObject(print)) return;
     if (print.command !== undefined && print.command !== "push_status") return;
     // Always merged, never replaced: no report is sure to hold everything.
-    this.#print = mergeReport(this.#print ?? {}, print, logDropped);
+    // This refuses a report that is nested too deeply.
+    const merged = mergeReport(this.#print ?? {}, print, logDropped);
+    const rawErrors = this.#keepRawErrors
+      ? captureRawErrors(this.#rawErrors, print, this.#socket?.remoteAddress)
+      : undefined;
+    // Together, and only when nothing went wrong, so that they always tell the same.
+    this.#print = merged;
+    this.#rawErrors = rawErrors;
     if (hasStatus(print)) this.#updatedAt = new Date();
   }
 
@@ -423,6 +469,8 @@ export class PrinterConnection {
     this.#socket = undefined;
     this.#print = undefined;
     this.#info = undefined;
+    this.#rawErrors = undefined;
+    this.#missedMessage = false;
     this.#askedAt = 0;
     this.#updatedAt = new Date(0);
     client?.end(true);
