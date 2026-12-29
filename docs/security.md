@@ -27,7 +27,10 @@
   Together, that limits the memory a broken or hostile device can fill to a few megabytes, however much it sends.
   What is left out is counted in the log. If it came from the errors, the AMS or the nozzles and tool head, the
   answers say that there may be more, until the printer has sent that same list or field in full again. Errors
-  are then "at least" a number or unknown, never "none". That includes an error whose code can't be read.
+  are then "at least" a number or unknown, never "none". That includes an error whose code can't be read. The one
+  exception: an AMS unit, slot, external spool or nozzle whose id can't be read, or isn't one an H2D can have, is
+  ignored without a note in the answers or a count in the log (unless it comes after the first 256 entries of its
+  list).
 - **Empty messages don't pass for news.** A report only counts as recent when it holds at least one actual value
   about the printer's status.
 - **Connection slots.** The server connects on first use, disconnects properly when the chat app closes, and
