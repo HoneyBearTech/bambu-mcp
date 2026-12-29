@@ -21,11 +21,12 @@
   server hangs up.
 - **What it keeps is limited, and it says when something is missing.** Only the values that the tools read are
   kept, at every level of a report, and only for parts an H2D can have (so not for a third nozzle, or a part with
-  an unreadable number). Lists are cut at 256 entries and texts at 256 characters. Together, that limits the
-  memory a broken or hostile device can fill to a few megabytes, however much it sends. What is cut is counted
-  in the log. If it came from the errors, the AMS or the nozzles and tool head, the answers say that there may be
-  more, until the printer has sent that same list or field in full again. Errors are then "at least" a number or
-  unknown, never "none".
+  an unreadable number). Lists are cut at 256 entries, and names and other free texts at 256 characters. Numbers
+  and codes are never cut: a longer one is kept as the number it stands for, or as unknown. Together, that limits
+  the memory a broken or hostile device can fill to a few megabytes, however much it sends. What is left out is
+  counted in the log. If it came from the errors, the AMS or the nozzles and tool head, the answers say that there
+  may be more, until the printer has sent that same list or field in full again. Errors are then "at least" a
+  number or unknown, never "none".
 - **Empty messages don't pass for news.** A report only counts as recent when it holds at least one actual value
   about the printer's status.
 - **Connection slots.** The server connects on first use, disconnects properly when the chat app closes, and

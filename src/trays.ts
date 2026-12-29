@@ -1,5 +1,6 @@
-import { idNumber, type RawPrint, type RawTray } from "./fields.js";
+import type { RawPrint, RawTray } from "./fields.js";
 import { isObject, type JsonObject } from "./json.js";
+import { idNumber, num } from "./values.js";
 
 // Whether an AMS slot holds a spool is reported in three ways, not always
 // together: the slot's own `state`, the AMS block's presence bits, and the
@@ -42,8 +43,8 @@ function reportedPresence(
   slot: number,
 ): boolean | null {
   // Bit 0 of `state` is set while there is a spool in the slot.
-  const state = typeof tray?.state === "string" ? Number(tray.state) : tray?.state;
-  if (typeof state === "number" && Number.isInteger(state)) return (state & 1) === 1;
+  const state = num(tray?.state);
+  if (state !== null && Number.isInteger(state)) return (state & 1) === 1;
   const bit = slotOccupied(presenceBits, unitId, slot);
   if (bit !== null) return bit;
   if (!tray) return null;

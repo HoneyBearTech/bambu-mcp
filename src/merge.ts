@@ -3,6 +3,7 @@ import { isObject, type JsonObject } from "./json.js";
 import { entryIn, fieldIn, Losses, type Place, shownId, topLevel, wholeListIn } from "./losses.js";
 import { noteCuts, stillLost } from "./sections.js";
 import { settleAms } from "./trays.js";
+import { keep } from "./values.js";
 
 // Only what the tools read is kept: the fields and parts in fields.ts, as single
 // values. With these limits, that bounds the memory too, whatever a broken or
@@ -10,8 +11,6 @@ import { settleAms } from "./trays.js";
 // dozen entries and short texts.
 export const MAX_DEPTH = 32;
 export const MAX_LIST_LENGTH = 256;
-/** The answers show at most 200 characters of a text. */
-export const MAX_KEPT_TEXT = 256;
 
 function checkDepth(value: unknown, depth: number): void {
   if (depth > MAX_DEPTH) throw new Error("the report is nested too deeply");
@@ -57,15 +56,6 @@ function mergeListById(
 }
 
 /**
- * The start of a text, in memory of its own. What slice() gives can point into
- * the original, which then stays in memory as a whole. Decoding bytes always
- * makes a new string, and UTF-16 keeps every character as it was.
- */
-function startOf(text: string): string {
-  return Buffer.from(text.slice(0, MAX_KEPT_TEXT), "utf16le").toString("utf16le");
-}
-
-/**
  * The merged value of one field. A value of another kind than the tools expect
  * there, such as a list in place of a number, means nothing to them and becomes null.
  */
@@ -104,13 +94,12 @@ function mergeValue(
       .slice(0, MAX_LIST_LENGTH)
       .map((entry) => mergeValue(undefined, entry, entryShape, inside, losses));
   }
-  if (typeof value === "object") return null;
-  if (typeof value === "string" && value.length > MAX_KEPT_TEXT) {
+  const { kept, lost } = keep(value, shape);
+  if (lost) {
     losses.dropped += 1;
     losses.add(place);
-    return startOf(value);
   }
-  return value;
+  return kept;
 }
 
 /** What the tools read of a single message. */

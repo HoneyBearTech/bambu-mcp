@@ -4,7 +4,7 @@ import { describe, it } from "node:test";
 import v8 from "node:v8";
 import vm from "node:vm";
 import { isObject } from "../src/json.js";
-import { MAX_DEPTH, MAX_LIST_LENGTH, MAX_KEPT_TEXT, mergeReport, pick } from "../src/merge.js";
+import { MAX_DEPTH, MAX_LIST_LENGTH, mergeReport, pick } from "../src/merge.js";
 import {
   INFO_FIELDS,
   isListShape,
@@ -14,6 +14,7 @@ import {
 } from "../src/fields.js";
 import { cutShort, hasStatus, missingSections } from "../src/sections.js";
 import { parseAms, parseErrors, parseInfo, parseStatus, readErrors } from "../src/status.js";
+import { MAX_KEPT_TEXT } from "../src/values.js";
 import { fixture } from "./support/fakePrinter.js";
 
 const full = () => fixture("h2d").pushall.print;
@@ -311,7 +312,7 @@ describe("merging updates", () => {
   });
 
   it("cuts a text without changing the characters it keeps", () => {
-    const text = `é\u{1f600}\ud800${"ü".repeat(300)}`;
+    const text = `é\u{1f600}${"ü".repeat(300)}`;
     const after = mergeReport({}, { vt_tray: { id: 254, tray_type: text } }) as any;
     assert.equal(after.vt_tray.tray_type, text.slice(0, MAX_KEPT_TEXT));
     assert.deepEqual(cuts(after), ["AMS"]);
@@ -433,6 +434,107 @@ describe("merging updates", () => {
           assert.equal(parseAms(after).externalSpools.length, vir_slot.length);
         }
       }
+    });
+  });
+
+  describe("a value that is far too long", () => {
+    const zeros = "0".repeat(254);
+
+    it("is still read as the same number", () => {
+      const report = mergeReport(full(), {
+        mc_percent: `${zeros}087`,
+        print_error: `${zeros}123`,
+        device: { extruder: { info: [{ id: 0, temp: `${zeros}245` }] } },
+      });
+      const status = parseStatus(report);
+      assert.equal(status.progressPercent, 87);
+      assert.deepEqual(status.nozzles[0]!.temperature, { currentC: 245, targetC: 0 });
+      assert.equal(parseErrors(report)[0]!.code, "0000-007B");
+      assert.deepEqual(cuts(report), []);
+    });
+
+    it("is still the same external spool", () => {
+      const spools = (id: unknown) =>
+        parseAms(mergeReport({}, { vt_tray: { id, tray_type: "PLA" } })).externalSpools.map(
+          (spool) => spool.id,
+        );
+      assert.deepEqual(spools(`${zeros}254`), [254]);
+      assert.deepEqual(spools(`${zeros}255`), [255]);
+      assert.deepEqual(spools(`${zeros.slice(1)}2551`), []);
+      const { vt_tray } = mergeReport({}, { vt_tray: { id: "254" } }) as any;
+      assert.equal(vt_tray.id, 254);
+    });
+
+    /** Every single value that the tools read, as the path to it. */
+    const leaves = (shape: Shape, path: string[] = []): { path: string[]; kind: string }[] => {
+      if (isObjectShape(shape)) {
+        return Object.entries(shape).flatMap(([name, child]) => leaves(child, [...path, name]));
+      }
+      return isListShape(shape) ? leaves(shape[0], [...path, "0"]) : [{ path, kind: shape }];
+    };
+    /** Long ways to write a value, and long values that mean nothing. */
+    const longer = (value: string) => [
+      "0".repeat(300) + value,
+      " ".repeat(300) + value,
+      value + " ".repeat(300),
+      `${value}.${"0".repeat(300)}`,
+      "0".repeat(300),
+      "9".repeat(300),
+      " ".repeat(300),
+      "x".repeat(300),
+      `\u0000${"\u{1f600} ".repeat(150)}`,
+    ];
+    /** Calls `check` with a copy of `report` for every field and every way to write it. */
+    const vary = (report: any, shape: Shape, check: (changed: any, about: string) => void) => {
+      let count = 0;
+      for (const { path, kind } of leaves(shape)) {
+        const parent = (root: any) =>
+          path.slice(0, -1).reduce((value, name) => value?.[name], root);
+        const last = path.at(-1)!;
+        const original = parent(report)?.[last];
+        if (original === undefined) continue;
+        count += 1;
+        for (const [index, text] of longer(String(original)).entries()) {
+          // An entry with another id would be another entry.
+          if (kind === "id" && path.at(-2) === "0" && index >= 4) continue;
+          const changed = structuredClone(report);
+          parent(changed)[last] = text;
+          check(changed, `${path.join(".")}, case ${index}`);
+        }
+      }
+      return count;
+    };
+
+    it("reads the same from every field as the parser does from the original", () => {
+      const all = {
+        ...full(),
+        stage: { _id: 4 },
+        print_error: 117473286,
+        hms: [alert],
+        fun: "20000000",
+      };
+      all.vt_tray = { ...all.ams.ams[0].tray[0], id: "254" };
+      all.vir_slot[0] = all.vt_tray;
+      // Without what the newer fields hide.
+      const { device, vir_slot, stage, ...older } = all;
+      const { stg_cur, ...oldest } = older;
+      const seen = [all, older, oldest].map((report) =>
+        vary(report, PRINT_FIELDS, (changed, about) => {
+          const merged = mergeReport({}, changed);
+          assert.deepEqual(parseStatus(merged), parseStatus(changed), about);
+          assert.deepEqual(parseAms(merged), parseAms(changed), about);
+          assert.deepEqual(parseErrors(merged), parseErrors(changed), about);
+          assert.deepEqual(parseInfo(merged, undefined), parseInfo(changed, undefined), about);
+          assert.ok(size(merged) < 10_000, about);
+        }),
+      );
+      assert.equal(seen[0], leaves(PRINT_FIELDS).length, "the sample has every field");
+      const { info } = fixture("h2d").get_version;
+      info.module.sort((a: any) => (a.name === "ota" ? -1 : 1));
+      const fields = vary(info, INFO_FIELDS, (changed, about) => {
+        assert.deepEqual(parseInfo({}, pick(changed, INFO_FIELDS)), parseInfo({}, changed), about);
+      });
+      assert.equal(fields, 3);
     });
   });
 

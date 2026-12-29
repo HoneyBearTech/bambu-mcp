@@ -1,5 +1,6 @@
-import { idNumber, type Ids, isListShape, isObjectShape, type Shape } from "./fields.js";
+import { type Ids, isListShape, isObjectShape, type Shape } from "./fields.js";
 import { isObject } from "./json.js";
+import { idNumber } from "./values.js";
 
 // Remembers exactly what the size limits took from the tracked sections, as
 // paths such as `device.nozzle.info[1].type`, until that same thing arrives again.

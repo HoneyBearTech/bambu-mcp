@@ -1,5 +1,4 @@
 import {
-  idNumber,
   isExternalSpoolId,
   isSlotId,
   isUnitId,
@@ -11,6 +10,7 @@ import { isObject, type JsonObject } from "./json.js";
 import { cutShort } from "./sections.js";
 import { STAGES } from "./stages.js";
 import { hasSpool, hexBit, hexBits, unitExists } from "./trays.js";
+import { cleanText, idNumber, num } from "./values.js";
 
 // Turns the printer's raw report into plain fields. Every raw field is treated
 // as optional and untrusted: anything missing or odd becomes null.
@@ -25,13 +25,6 @@ export interface Temperature {
 
 const MAX_TEXT_LENGTH = 200;
 
-function num(value: unknown): number | null {
-  if (typeof value === "string" && value.trim() === "") return null;
-  if (typeof value !== "number" && typeof value !== "string") return null;
-  const result = Number(value);
-  return Number.isFinite(result) ? result : null;
-}
-
 function whole(value: unknown): number | null {
   const result = num(value);
   return result !== null && Number.isSafeInteger(result) && result >= 0 ? result : null;
@@ -40,10 +33,7 @@ function whole(value: unknown): number | null {
 /** Text from the printer (job and filament names), without control characters and cut to a sane length. */
 function text(value: unknown): string | null {
   if (typeof value !== "string") return null;
-  const clean = value
-    .replace(/\p{C}+/gu, " ")
-    .trim()
-    .slice(0, MAX_TEXT_LENGTH);
+  const clean = cleanText(value).slice(0, MAX_TEXT_LENGTH).trim();
   return clean || null;
 }
 
@@ -346,7 +336,7 @@ export interface PrinterInfo {
 export function parseInfo(report: JsonObject, reply: JsonObject | undefined): PrinterInfo {
   const print: RawPrint = report;
   const info: RawInfo | undefined = reply;
-  const main = objects(info?.module).find((module) => module.name === "ota");
+  const main = objects(info?.module).find((module) => text(module.name) === "ota");
   // Bit 29 set: the printer only obeys signed commands, so Developer Mode is off.
   const mustBeSigned = hexBit(print.fun, 29);
   return {
